@@ -4,11 +4,11 @@
 
 **用 Android 手机通过 Tailscale 操作 Mac。** 竖屏时在上面看桌面，拇指在下面滑动，点小按钮时手指不会挡住它。横过手机，整块屏幕都能当触控板。坐回 Mac 前，还可以关掉画面继续操作。
 
-**[Mac 通用版 0.3.1](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.1-macOS-universal.zip) · [Android 0.3.0 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.0.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.3.1) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/SHA256SUMS)
+**[Mac 通用版 0.4.0](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0-macOS-universal.zip) · [Android 0.4.0 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.0) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/SHA256SUMS)
 
 ![竖屏滑动指针、放大窗口并勾选清单，横屏切换纯触控板](assets/demo.gif)
 
-*使用发布版 Android 界面和模拟桌面演示操作。动画节奏不代表网络延迟。*
+*动图和安装截图以 0.3 系列为例，使用模拟桌面和示例地址。动画节奏不代表网络延迟。*
 
 ## 上手试试
 
@@ -20,12 +20,14 @@
 
 | 平台 | 安装要求 | 已验证范围 |
 | --- | --- | --- |
-| Android | Android 9（API 28）及以上，无品牌限制 | 小米手机真机试用，Android 15（API 35）模拟界面测试 |
-| Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | Apple 芯片在 macOS 26.3 上测试。Intel 代码通过 Rosetta 下的配对、模拟桌面回环和防睡眠测试，尚未在 Intel 真机验证录屏和键鼠控制 |
+| Android | Android 9（API 28）及以上，无品牌限制 | 0.4.0 通过 Android 15（API 35）模拟界面测试。小米真机试用的是 0.3 系列 |
+| Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | Apple 芯片原生运行测试，Intel 代码经 Rosetta 验证。0.4.0 已通过模拟桌面、音频转换与配对测试，实际采集和跨屏操作仍待真机验证 |
 
 最低版本是安装要求，未逐一测试所有系统和机型。两台设备都需运行 [Tailscale](https://tailscale.com/download)。无需部署 PalmDeck 服务器，也无需打开 macOS 的「屏幕共享」。
 
-两种芯片都下载 `PalmDeck-0.3.1-macOS-universal.zip`，macOS 会自动选择对应的原生代码。手机继续使用 `PalmDeck-0.3.0.apk`，已安装 0.3.0 的手机无需更新。同一台 Mac 上覆盖升级可沿用已保存的配对，换到另一台 Mac 需要重新配对。
+**从 0.3 升级，建议先更新手机。** 直接覆盖安装 `PalmDeck-0.4.0.apk`，不要卸载或清除数据。手机可先连旧 Mac，使用前台断网重连和画中画。旧手机仍能连接新版 Mac 的普通共享模式。选窗口和副屏、系统声音、组合键、光标跟随及 Mac 端的仅键鼠模式需要两端都升级到 0.4.0。保留同一台设备上的原签名、地址和应用数据即可沿用配对。
+
+Intel 和 Apple 芯片都下载 `PalmDeck-0.4.0-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
 
 1. 在 Mac 解压 ZIP，将 `PalmDeck.app` 放到个人「应用程序」目录（`~/Applications`）再打开。升级时先退出旧版，再替换同一位置的应用。
 2. 把 APK 传到手机，例如通过 [Taildrop](https://tailscale.com/docs/features/taildrop)。在文件管理中打开 APK。升级时直接覆盖安装，保留应用数据。
@@ -39,7 +41,7 @@
 
 <img src="assets/mac.png" alt="Mac 端首次配置，示例地址只用于展示" width="378">
 
-- **Mac** 填好两端的地址，按「去允许」授予录屏与辅助功能权限。前者用于共享画面，后者用于键鼠操作和识别可输入的控件。按系统提示重开应用，点「开启连接」。
+- **Mac** 填好两端的地址，按「去允许」授予录屏与辅助功能权限。只需要键鼠时，先勾选「仅控制键鼠，不采集屏幕和声音」，只需辅助功能权限。按系统提示重开应用，点「开启连接」。
 - **手机** 点「保存地址」，输入 Mac 上显示的 8 位配对码，点「连接 Mac」。只在自己控制的手机上勾选「记住这台手机，下次免码连接」。
 - **验证免码** 在手机上断开，保持 Mac 共享和两端 Tailscale 在线，再点「连接 Mac」。出门前建议用移动网络试一次。macOS 可能另行询问是否允许直接共享主屏幕，请在 Mac 旁先验证。
 
@@ -57,45 +59,11 @@
 | 只用触控板 | 点右上角的模式按钮，停止采集和传输画面。再点一次恢复 |
 | 调整画质 | 默认高清，最长边 2560 像素，最高 15 帧/秒。点「高清」切到流畅，最长边 1600 像素，最高 20 帧/秒 |
 
-画面由 ScreenCaptureKit 采集并编码为 JPEG，不采集音频。实际帧率受网络和桌面内容影响。手机按返回键或转到后台会断开本次连接。
+画面由 ScreenCaptureKit 采集并编码为 JPEG。实际帧率受网络和桌面内容影响。普通切后台会断开，在会话工具中主动进入画中画可继续观看。
 
-## 怎么选远控工具
+## 0.4.0 会话工具
 
-| 你的使用场景 | 可以先试 |
-| --- | --- |
-| 安卓手机连自己的 Mac，竖屏时看着上方的指针单手操作 | PalmDeck |
-| 单独看一个窗口，或让平板成为第二块 Mac 显示器 | [MeowDisplay](https://github.com/raiseCatError/meowdisplay) |
-| Mac 只开启系统自带的屏幕共享 | [DualMac](https://play.google.com/store/apps/details?id=com.mariuslabs.dualmac) 或 [bVNC](https://play.google.com/store/apps/details?id=com.iiordanov.freebVNC) |
-| 手机只想用浏览器 | [CmdPalm](https://github.com/rahatsagor/CmdPalm) |
-| 还需要远控 Windows 或 Linux | [RustDesk](https://tailscale.com/docs/solutions/access-remote-desktops-with-rustdesk?tab=android) |
-
-PalmDeck 和 MeowDisplay 都能通过 Tailscale 连接，也都可以关掉画面继续用触控板。两者的窗口放大、输入和重连方式有区别。[查看逐项对照及 40 个备选方案](COMPARISON.md)
-
-## 常见问题
-
-**出门后还要看 Mac 上的配对码吗？** 首次配对时勾选记住手机，之后保持 Mac 端共享开启，两端 Tailscale 在线，点「连接 Mac」即可。切到后台会断开，回来后再点一次。
-
-**手机连不上，先查哪里？** 看 Mac 是否醒着、PalmDeck 是否已开启连接，再核对两端填写的设备地址。如果只有切到移动网络后才失败，检查手机上的 Tailscale 是否仍然在线，以及[设备间访问规则](https://tailscale.com/docs/features/access-control/acls)。
-
-**点了输入框没弹键盘？** 先确认指针停在输入框里，再轻点。对密码框或无法识别的编辑器，点键盘图标手动输入。
-
-**能只传一个窗口吗？** 这个版本会传输整个主屏幕。「放大窗口」只改变手机上看到的范围。需要隐藏其他内容时，请先在 Mac 上关闭或移走敏感窗口。
-
-遇到问题，可以[按安装、输入或连接问题反馈](https://github.com/mkloveyy/PalmDeck/issues/new/choose)。请隐去地址、配对码、密钥和私人画面。发现安全漏洞请[私下报告](https://github.com/mkloveyy/PalmDeck/security/advisories/new)。如果 PalmDeck 对你有用，欢迎点 Star 收藏。
-
-## 暂停、撤销和安全边界
-
-- Mac 点「停止共享」或按 ⌘Q 会停止监听并保留配对。点「取消授权」会删除记住的手机公钥并停止共享。一次只记住一台手机。
-- 已配对后，每次开启共享默认防止 Mac 因闲置而睡眠。手动取消后，本次共享期间手机断开重连也不会自动勾回。停止共享会解除防睡眠。建议接电、开盖。此选项不取消锁屏，不能阻止合盖或手动睡眠。重启后需重新开启共享。
-- 仅支持 `100.64.0.0/10` 内两个不同的 IPv4 地址。Mac 在指定地址的 TCP 48271 端口监听，仅接受配置的手机来源。手机发送配对请求前会核对实际出口地址。地址检查本身不能证明对端身份。
-- 传输依赖 Tailscale 隧道，PalmDeck 没有另做 TLS 或独立的 Mac 身份校验。只在自己信任的网络中使用，核对目标设备并限制 [Tailscale 访问范围](https://tailscale.com/docs/features/access-control/acls)。不要做公网端口映射。
-- 免码连接使用 Android Keystore 中的设备私钥签署随机挑战，Mac 保存对应公钥。配对码不会保存。免码连接不额外要求指纹，能解锁手机的人也可能发起远控。手机丢失时应立即停止共享并撤销配对。
-
-## 从源码构建
-
-### 0.4.0 开发版
-
-上面的下载和操作说明对应已发布的 0.3.1。以下功能需自行从本分支构建。两端都更新到 0.4.0 可使用全部新功能，保留旧签名和应用数据可以沿用配对。普通共享模式仍支持 0.3 客户端。
+连接后点手机顶部的「•••」。选窗口和声音需要先开启画面。
 
 | 想做什么 | 怎么用 |
 | --- | --- |
@@ -110,7 +78,39 @@ PalmDeck 和 MeowDisplay 都能通过 Tailscale 连接，也都可以关掉画�
 
 **出门前**，用 Mac 的「出门前检查」确认地址、授权和监听状态，关掉手机 Wi-Fi 试连一次。可选登录时启动应用，仍需手动开启共享。已配对时，可让本次共享在 Mac 唤醒后等候解锁和网络恢复，最多等待 60 秒。不能远程唤醒或解锁 Mac。关闭控制面板后应用仍在菜单栏运行，请点「停止共享」或退出以结束监听。
 
-### 构建步骤
+## 怎么选远控工具
+
+| 你的使用场景 | 可以先试 |
+| --- | --- |
+| 安卓手机连自己的 Mac，竖屏时看着上方的指针单手操作 | PalmDeck |
+| 同时查看多个窗口，或让平板成为第二块 Mac 显示器 | [MeowDisplay](https://github.com/raiseCatError/meowdisplay) |
+| Mac 只开启系统自带的屏幕共享 | [DualMac](https://play.google.com/store/apps/details?id=com.mariuslabs.dualmac) 或 [bVNC](https://play.google.com/store/apps/details?id=com.iiordanov.freebVNC) |
+| 手机只想用浏览器 | [CmdPalm](https://github.com/rahatsagor/CmdPalm) |
+| 还需要远控 Windows 或 Linux | [RustDesk](https://tailscale.com/docs/solutions/access-remote-desktops-with-rustdesk?tab=android) |
+
+PalmDeck 和 MeowDisplay 都能通过 Tailscale 连接，也都可以关掉画面继续用触控板。两者的窗口放大、输入和重连方式有区别。[查看逐项对照及 40 个备选方案](COMPARISON.md)
+
+## 常见问题
+
+**出门后还要看 Mac 上的配对码吗？** 首次配对时勾选记住手机，之后保持 Mac 端共享开启，两端 Tailscale 在线，点「连接 Mac」即可。普通切后台后回来再点一次即可。
+
+**手机连不上，先查哪里？** 看 Mac 是否醒着、PalmDeck 是否已开启连接，再核对两端填写的设备地址。如果只有切到移动网络后才失败，检查手机上的 Tailscale 是否仍然在线，以及[设备间访问规则](https://tailscale.com/docs/features/access-control/acls)。
+
+**点了输入框没弹键盘？** 先确认指针停在输入框里，再轻点。对密码框或无法识别的编辑器，点键盘图标手动输入。
+
+**能只传一个窗口吗？** 可以。初次普通连接会先显示主屏，请先移走敏感内容。在「窗口与显示器」中选择具体窗口后，Mac 只采集该窗口。「放大窗口」仅改变手机画面的缩放比例。
+
+遇到问题，可以[按安装、输入或连接问题反馈](https://github.com/mkloveyy/PalmDeck/issues/new/choose)。请隐去地址、配对码、密钥和私人画面。发现安全漏洞请[私下报告](https://github.com/mkloveyy/PalmDeck/security/advisories/new)。如果 PalmDeck 对你有用，欢迎点 Star 收藏。
+
+## 暂停、撤销和安全边界
+
+- Mac 点「停止共享」或按 ⌘Q 会停止监听并保留配对。点「取消授权」会删除记住的手机公钥并停止共享。一次只记住一台手机。
+- 已配对后，每次开启共享默认防止 Mac 因闲置而睡眠。手动取消后，本次共享期间手机断开重连也不会自动勾回。停止共享会解除防睡眠。建议接电、开盖。此选项不取消锁屏，不能阻止合盖或手动睡眠。重启后需重新开启共享。
+- 仅支持 `100.64.0.0/10` 内两个不同的 IPv4 地址。Mac 在指定地址的 TCP 48271 端口监听，仅接受配置的手机来源。手机发送配对请求前会核对实际出口地址。地址检查本身不能证明对端身份。
+- 传输依赖 Tailscale 隧道，PalmDeck 没有另做 TLS 或独立的 Mac 身份校验。只在自己信任的网络中使用，核对目标设备并限制 [Tailscale 访问范围](https://tailscale.com/docs/features/access-control/acls)。不要做公网端口映射。
+- 免码连接使用 Android Keystore 中的设备私钥签署随机挑战，Mac 保存对应公钥。配对码不会保存。免码连接不额外要求指纹，能解锁手机的人也可能发起远控。手机丢失时应立即停止共享并撤销配对。
+
+## 从源码构建
 
 在 Mac 上安装 Xcode Command Line Tools 和 JDK 21。请让 `JAVA_HOME` 或 `PATH` 指向 JDK。脚本从固定版本的 AOSP 下载 Android 35 构建工具并检查摘要，无需 Android Studio。
 
