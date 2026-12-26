@@ -1,0 +1,30 @@
+name: "连接与配对 / Connection & pairing"
+description: "首次配对、免码重连失败或意外断开。 / Trouble pairing, reconnecting without a code or staying connected."
+title: "[Connection] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **公开反馈。** 请勿在此报告安全漏洞。请隐去 IP、配对码、密码、密钥及截图中的个人信息。
+        **Public issue.** Do not report vulnerabilities here. Redact IPs, pairing codes, passwords, keys and private details in screenshots.
+
+        请确认两端 Tailscale 在线、Mac 已开启共享。手机按返回或切到后台会断开。
+        Check that Tailscale is online on both devices and sharing is on in PalmDeck on the Mac. Pressing Back or leaving the phone app ends the session.
+  - type: dropdown
+    id: stage
+    attributes:
+      label: "何时出问题？ / When does it happen?"
+      options:
+        - "首次配对 / First pairing"
+        - "免码重连 / Reconnecting without a code"
+        - "使用中断开 / Disconnect during use"
+        - "其他 / Other"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: "当时的网络、操作和提示 / Network, steps and any error message"
+      placeholder: "例如，Wi-Fi 下能连，切到移动数据后重连超时。 / Wi-Fi works, but reconnecting on mobile data times out."
+    validations:
+      required: true

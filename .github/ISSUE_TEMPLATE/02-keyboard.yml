@@ -1,0 +1,26 @@
+name: "键盘与输入 / Keyboard & typing"
+description: "键盘没弹出、文字丢失或输入异常。 / Keyboard not opening, missing text or unexpected input."
+title: "[Keyboard] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **公开反馈。** 请勿在此报告安全漏洞。请隐去 IP、配对码、密码、密钥及截图中的个人信息。
+        **Public issue.** Do not report vulnerabilities here. Redact IPs, pairing codes, passwords, keys and private details in screenshots.
+
+        密码框或键盘未自动弹出时，可点手机上的键盘按钮。
+        For password fields or if the keyboard stays hidden, tap the keyboard button on your phone.
+  - type: input
+    id: environment
+    attributes:
+      label: "手机输入法和 Mac 应用 / Phone keyboard and Mac app"
+      placeholder: "Gboard · Safari"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: "怎么操作的？结果如何？ / What did you try and what happened?"
+      placeholder: "例如，点击搜索框没反应，手动打开键盘后能输入。 / Clicking the search box does nothing, but opening the keyboard manually works."
+    validations:
+      required: true
