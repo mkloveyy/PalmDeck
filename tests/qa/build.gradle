@@ -1,0 +1,15 @@
+layout.buildDirectory.set(file("../../build/qa/reports"))
+repositories {
+    mavenCentral { metadataSources { mavenPom(); artifact(); ignoreGradleMetadataRedirection() } }
+    google { content { includeGroupByRegex "androidx\\..*" } }
+}
+configurations { qa }
+dependencies {
+    qa 'junit:junit:4.13.2'
+    qa 'org.robolectric:robolectric:4.14.1'
+    qa 'org.robolectric:android-all-instrumented:15-robolectric-12650502-i7'
+}
+tasks.register('dependenciesForQa', Copy) {
+    from configurations.qa
+    into file('../../build/qa/lib')
+}

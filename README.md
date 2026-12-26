@@ -1,0 +1,88 @@
+# PalmDeck
+
+用 Android 手机通过 Tailscale 操作 Mac。横屏时整块屏幕都是触控板，竖屏时上半部显示桌面，下半部留给手指。也可以只用触控板，把视线留在 Mac 上。
+
+<p align="center"><img src="assets/android.png" width="650" alt="Android 端首次设置，分别填写 Mac 和手机的 Tailscale IPv4"></p>
+
+**[下载 0.3.0](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.3.0)**　·　[Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.0/PalmDeck-0.3.0.apk)　·　[Mac ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.0/PalmDeck-0.3.0-macOS-arm64.zip)　·　[SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.0/SHA256SUMS)
+
+| 平台 | 安装要求 | 已验证范围 |
+| --- | --- | --- |
+| Android | Android 9（API 28）及以上，无品牌限制 | 小米手机真机试用，Android 15（API 35）模拟界面测试 |
+| Mac | macOS 14.0 及以上，仅 Apple 芯片（arm64） | macOS 26.3 真机，不含 Intel 版本 |
+
+最低版本是安装要求，未逐一测试所有系统和机型。两台设备都需运行 [Tailscale](https://tailscale.com/download)。无需部署 PalmDeck 服务器，也无需打开 macOS 的「屏幕共享」。
+
+## 安装
+
+使用同一版本的 `PalmDeck-0.3.0-macOS-arm64.zip` 和 `PalmDeck-0.3.0.apk`。如果没有预编译包，可以按下方步骤从源码构建。
+
+1. 在 Mac 解压 ZIP，将 `PalmDeck.app` 放到个人「应用程序」目录（`~/Applications`）再打开。升级时先退出旧版，再替换同一位置的应用。
+2. 把 APK 传到手机，例如通过 [Taildrop](https://tailscale.com/docs/features/taildrop)。在文件管理中打开 APK。升级时直接覆盖安装，保留应用数据。
+3. 在 Tailscale 里分别查看 Mac 和手机的 [IPv4 地址](https://tailscale.com/docs/concepts/tailscale-ip-addresses)。两端都填同一对地址，分清哪一个属于 Mac。应用尝试自动填写本机地址，请按 Tailscale 的显示核对。
+
+本地签名的 Mac 构建没有经过 Apple 公证，从网络下载时 macOS 可能阻止打开。请核对来源和校验值，或自行从源码构建。参阅 [Apple 关于安全打开应用的说明](https://support.apple.com/zh-cn/102445)。
+
+## 第一次连接
+
+<img src="assets/mac.png" alt="Mac 端首次配置，示例地址只用于展示" width="378">
+
+- **Mac** 填好两端的地址，按「去允许」授予录屏与辅助功能权限。前者用于共享画面，后者用于键鼠操作和识别可输入的控件。按系统提示重开应用，点「开启连接」。
+- **手机** 点「保存地址」，输入 Mac 上显示的 8 位配对码，点「连接 Mac」。只在自己控制的手机上勾选「记住这台手机，下次免码连接」。
+- **验证免码** 在手机上断开，保持 Mac 共享和两端 Tailscale 在线，再点「连接 Mac」。出门前建议用移动网络试一次。macOS 可能另行询问是否允许直接共享主屏幕，请在 Mac 旁先验证。
+
+从 0.2.x 升级时，如果已经记住手机，补填原地址后即可使用旧配对。地址只保存在本机。要修改时，在 Mac 停止共享后编辑，在手机连接页点「修改地址」。换 Mac 需要重新配对。切回原地址可以继续使用原配对，前提是还没有用新配对覆盖它。
+
+## 手势和画面
+
+| 想做什么 | 在手机上怎么操作 |
+| --- | --- |
+| 移动和单击 | 单指滑动移动指针，轻点在指针处单击。慢滑微调，快划跨屏 |
+| 右键、滚动、拖动 | 双指轻点右击，双指同向滑动滚动，单指长按后拖动 |
+| 看清小字 | 双指捏合或张开可在 1–4 倍间缩放。选中窗口再点「放大窗口」，点「还原」回到全屏 |
+| 切换方向 | 默认跟随系统，点「横屏」或「竖屏」手动切换，长按恢复跟随 |
+| 打字 | 可识别的输入框会请求弹出键盘。密码框或没有响应时点键盘按钮 |
+| 只用触控板 | 点右上角的模式按钮，停止采集和传输画面。再点一次恢复 |
+| 调整画质 | 默认高清，最长边 2560 像素，最高 15 帧/秒。点「高清」切到流畅，最长边 1600 像素，最高 20 帧/秒 |
+
+画面由 ScreenCaptureKit 采集并编码为 JPEG，不采集音频。实际帧率受网络和桌面内容影响。手机按返回键或转到后台会断开本次连接。
+
+## 暂停、撤销和安全边界
+
+- Mac 点「停止共享」或按 ⌘Q 会停止监听并保留配对。点「取消授权」会删除记住的手机公钥并停止共享。一次只记住一台手机。
+- 已配对后，每次开启共享默认防止 Mac 因闲置而睡眠。手动取消后，本次共享期间手机断开重连也不会自动勾回。停止共享会解除防睡眠。建议接电、开盖。此选项不取消锁屏，不能阻止合盖或手动睡眠。重启后需重新开启共享。
+- 仅支持 `100.64.0.0/10` 内两个不同的 IPv4 地址。Mac 在指定地址的 TCP 48271 端口监听，仅接受配置的手机来源。手机发送配对请求前会核对实际出口地址。地址检查本身不能证明对端身份。
+- 传输依赖 Tailscale 隧道，PalmDeck 没有另做 TLS 或独立的 Mac 身份校验。只在自己信任的网络中使用，核对目标设备并限制 [Tailscale 访问范围](https://tailscale.com/docs/features/access-control/acls)。不要做公网端口映射。
+- 免码连接使用 Android Keystore 中的设备私钥签署随机挑战，Mac 保存对应公钥。配对码不会保存。免码连接不额外要求指纹，能解锁手机的人也可能发起远控。手机丢失时应立即停止共享并撤销配对。
+
+## 从源码构建
+
+在 Apple 芯片 Mac 上安装 Xcode Command Line Tools 和 JDK 21。请让 `JAVA_HOME` 或 `PATH` 指向 JDK。脚本从固定版本的 AOSP 下载 Android 35 构建工具并检查摘要，无需 Android Studio。
+
+```sh
+./build.sh --init-key   # 仅首次创建本机 Android 签名并构建
+./build-mac.sh
+./package.sh            # 生成 build/release/0.3.0/ 下的安装包和校验文件
+```
+
+后续用 `./build.sh` 构建 APK。备份 `.tools/signing/`，不要提交或分享。脚本拒绝覆盖已有密钥，并核对签名、包名和版本号。Android 只能用[相同签名](https://developer.android.com/studio/publish/app-signing)直接覆盖旧版。自己的签名无法覆盖其他人签名的 APK。
+
+Mac 默认使用临时签名。要跨版本保留签名身份，可将自己已解锁且对 `codesign` 可见的签名证书指纹设为 `PALMDECK_SIGN_IDENTITY`。也可以将该指纹（40 位十六进制）写入本地 `.tools/signing/mac.sha1` 固定使用，优先于环境变量。系统权限由 macOS 管理。签名只影响安装和升级，不改变连接方式或应用功能。
+
+构建后按上面的安装流程使用。若已在 Mac 开启过连接并安装 Tailscale CLI，也可双击 `发送到手机.command`，核对设备名和地址后将本地 APK 发给目标手机。
+
+## 验证
+
+```sh
+# 在两个安装包所在目录校验完整性
+shasum -a 256 -c SHA256SUMS
+
+# 在源码根目录完成构建后运行，需要 Gradle（已测试 9.2.1）
+./tests/run.sh
+```
+
+测试包括手势、地址校验、配对迁移、免码重连、防睡眠、协议回环和 Robolectric 界面测试。回环测试使用模拟桌面和本机回环地址，不采集真实屏幕或控制真实鼠标。首次运行会下载测试依赖。
+
+## 许可
+
+[MIT](LICENSE)。Tailscale 是独立安装的网络工具。第三方构建和测试工具遵循各自许可证，不随源码打包。
