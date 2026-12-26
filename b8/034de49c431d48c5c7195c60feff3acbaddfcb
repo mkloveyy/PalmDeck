@@ -1,0 +1,28 @@
+README.md
+  s_de6c90f1991906::t_62be554a78d4f4 7,11,23-24,28-30,44,62-79,86,95,101
+.github/ISSUE_TEMPLATE/01-install.yml
+  s_de6c90f1991906::t_d41f0d9b61d620 11-12,17
+.github/ISSUE_TEMPLATE/03-connection.yml
+  s_de6c90f1991906::t_d41f0d9b61d620 11-12
+COMPARISON.md
+  s_de6c90f1991906::t_75a12125f0dc50 3,7,13-14,24,29-34
+README.en.md
+  s_de6c90f1991906::t_48d099f426db1d 3,9-12,14-15,25-26,33,42,47,49-51,53-62,64,66,68,70,72,78,102
+  s_de6c90f1991906::t_6dd59a3abf46e8 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "b8034de49c431d48c5c7195c60feff3acbaddfcb",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
