@@ -1,0 +1,34 @@
+README.md
+  s_de6c90f1991906::t_2ffb3a2c1811be 3,5,7-19,34-35,62-84
+  s_de6c90f1991906::t_8f1fdb386d81ed 85
+COMPARISON.md
+  s_de6c90f1991906::t_02ce09154e3dad 1-127
+.github/ISSUE_TEMPLATE/03-connection.yml
+  s_de6c90f1991906::t_d6691b9c64b8ed 1-30
+.github/ISSUE_TEMPLATE/config.yml
+  s_de6c90f1991906::t_2ffb3a2c1811be 1-5
+.github/ISSUE_TEMPLATE/01-install.yml
+  s_de6c90f1991906::t_d6691b9c64b8ed 1-26
+.github/ISSUE_TEMPLATE/02-keyboard.yml
+  s_de6c90f1991906::t_d6691b9c64b8ed 1-26
+README.en.md
+  s_de6c90f1991906::t_7863a285a76b8d 13,24,29,31,36,44,46,52,67,69-72
+  s_de6c90f1991906::t_2ffb3a2c1811be 9,53-56
+  s_de6c90f1991906::t_e38cd73af91b3c 1-8,10-12,14-23,25-28,30,32-35,37-43,45,47-51,57-66,68,73-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "8adae14f54a0f18bced754ec60ccfe20b1bfb382",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
