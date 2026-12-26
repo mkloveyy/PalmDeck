@@ -4,18 +4,18 @@
 
 <p align="center"><img src="assets/android.png" width="650" alt="Android 端首次设置，分别填写 Mac 和手机的 Tailscale IPv4"></p>
 
-**[下载 0.3.0](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.3.0)**　·　[Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.0/PalmDeck-0.3.0.apk)　·　[Mac ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.0/PalmDeck-0.3.0-macOS-arm64.zip)　·　[SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.0/SHA256SUMS)
+**[下载 0.3.1](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.3.1)**　·　[Mac 通用 ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.1-macOS-universal.zip)　·　[Android 0.3.0 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.0.apk)　·　[SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/SHA256SUMS)
 
 | 平台 | 安装要求 | 已验证范围 |
 | --- | --- | --- |
 | Android | Android 9（API 28）及以上，无品牌限制 | 小米手机真机试用，Android 15（API 35）模拟界面测试 |
-| Mac | macOS 14.0 及以上，仅 Apple 芯片（arm64） | macOS 26.3 真机，不含 Intel 版本 |
+| Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | Apple 芯片在 macOS 26.3 上测试。Intel 代码通过 Rosetta 下的配对、模拟桌面回环和防睡眠测试，尚未在 Intel 真机验证录屏和键鼠控制 |
 
 最低版本是安装要求，未逐一测试所有系统和机型。两台设备都需运行 [Tailscale](https://tailscale.com/download)。无需部署 PalmDeck 服务器，也无需打开 macOS 的「屏幕共享」。
 
 ## 安装
 
-使用同一版本的 `PalmDeck-0.3.0-macOS-arm64.zip` 和 `PalmDeck-0.3.0.apk`。如果没有预编译包，可以按下方步骤从源码构建。
+两种芯片都下载 `PalmDeck-0.3.1-macOS-universal.zip`，macOS 会自动选择对应的原生代码。手机继续使用 `PalmDeck-0.3.0.apk`，已安装 0.3.0 的手机无需更新。同一台 Mac 上覆盖升级可沿用已保存的配对，换到另一台 Mac 需要重新配对。
 
 1. 在 Mac 解压 ZIP，将 `PalmDeck.app` 放到个人「应用程序」目录（`~/Applications`）再打开。升级时先退出旧版，再替换同一位置的应用。
 2. 把 APK 传到手机，例如通过 [Taildrop](https://tailscale.com/docs/features/taildrop)。在文件管理中打开 APK。升级时直接覆盖安装，保留应用数据。
@@ -57,12 +57,12 @@
 
 ## 从源码构建
 
-在 Apple 芯片 Mac 上安装 Xcode Command Line Tools 和 JDK 21。请让 `JAVA_HOME` 或 `PATH` 指向 JDK。脚本从固定版本的 AOSP 下载 Android 35 构建工具并检查摘要，无需 Android Studio。
+在 Mac 上安装 Xcode Command Line Tools 和 JDK 21。请让 `JAVA_HOME` 或 `PATH` 指向 JDK。脚本从固定版本的 AOSP 下载 Android 35 构建工具并检查摘要，无需 Android Studio。
 
 ```sh
 ./build.sh --init-key   # 仅首次创建本机 Android 签名并构建
-./build-mac.sh
-./package.sh            # 生成 build/release/0.3.0/ 下的安装包和校验文件
+./build-mac.sh          # 分别编译 arm64 和 x86_64，合成一个通用应用后签名
+./package.sh            # 检查两种架构，生成 build/release/0.3.1/ 下的安装包和校验文件
 ```
 
 后续用 `./build.sh` 构建 APK。备份 `.tools/signing/`，不要提交或分享。脚本拒绝覆盖已有密钥，并核对签名、包名和版本号。Android 只能用[相同签名](https://developer.android.com/studio/publish/app-signing)直接覆盖旧版。自己的签名无法覆盖其他人签名的 APK。

@@ -238,8 +238,9 @@ struct HostView: View {
 @main
 struct PalmDeckApp: App {
     @StateObject var host = Host()
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     var body: some Scene {
-        Window("PalmDeck 0.3.0", id: "palmdeck") {
+        Window("PalmDeck \(version)", id: "palmdeck") {
             HostView(host: host)
         }.windowResizability(.contentSize)
     }
