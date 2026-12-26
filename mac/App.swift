@@ -1,5 +1,7 @@
 import AppKit
+import Combine
 import Network
+import ServiceManagement
 import SwiftUI
 
 private let mint = Color(red: 0.47, green: 0.96, blue: 0.81)
@@ -12,11 +14,22 @@ final class Host: ObservableObject {
     @Published var phoneIP: String
     @Published var capture = false
     @Published var control = false
-    @Published var message = "允许以下两项权限后，就能开启连接。"
+    @Published var message = ""
     @Published var code: String?
     @Published var active = false
     @Published var connected = false
     @Published var trusted = false
+    @Published var inputOnly = false {
+        didSet { if inputOnly { allowSystemSound = false } }
+    }
+    @Published var allowSystemSound = false {
+        didSet { server.allowSystemSound = allowSystemSound && !inputOnly }
+    }
+    @Published var resumeOnWake = false
+    @Published private(set) var pendingWake = false
+    private var wakeDeadline: Date?
+    private var wakeKeepAwake = false
+    private var observations = Set<AnyCancellable>()
     @Published var keepAwake = false {
         didSet {
             if keepAwake && active && activity == nil {
@@ -35,7 +48,8 @@ final class Host: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         server = Server(defaults: defaults)
-        macIP = defaults.string(forKey: "macIP") ?? Self.localAddress()
+        let addresses = Self.localAddresses()
+        macIP = defaults.string(forKey: "macIP") ?? (addresses.count == 1 ? addresses.first ?? "" : "")
         phoneIP = defaults.string(forKey: "phoneIP") ?? ""
         trusted = server.trusted
         server.status = { [weak self] message, code, connected in
@@ -53,9 +67,9 @@ final class Host: ObservableObject {
             bytes.map(String.init).joined(separator: ".") == ip
     }
 
-    private static func localAddress() -> String {
+    private static func localAddresses() -> Set<String> {
         var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0, let first = list else { return "" }
+        guard getifaddrs(&list) == 0, let first = list else { return [] }
         defer { freeifaddrs(first) }
         var candidates = Set<String>()
         for item in sequence(first: first, next: { $0.pointee.ifa_next }) {
@@ -67,7 +81,7 @@ final class Host: ObservableObject {
             let ip = String(cString: buffer)
             if validAddress(ip) { candidates.insert(ip) }
         }
-        return candidates.count == 1 ? candidates.first ?? "" : ""
+        return candidates
     }
 
     var addressIssue: String? {
@@ -77,7 +91,22 @@ final class Host: ObservableObject {
         return macIP == phoneIP ? "Mac 和手机的地址不能相同。" : nil
     }
 
-    var canStart: Bool { capture && control && addressIssue == nil }
+    var canStart: Bool { (inputOnly || capture) && control && addressIssue == nil }
+    var hasLocalAddress: Bool { Self.localAddresses().contains(macIP) }
+    var listening: Bool { active && (connected || code?.isEmpty == false) }
+    var preventingSleep: Bool { activity != nil }
+    var stateLabel: String {
+        if pendingWake { return "等待恢复" }
+        if connected { return "已连接" }
+        if listening { return "等待连接" }
+        return active ? "正在开启" : "未共享"
+    }
+    var statusText: String {
+        if let addressIssue { return addressIssue }
+        if !message.isEmpty { return message }
+        if !canStart { return "在系统设置中允许所需权限。如未更新，请退出重开。" }
+        return trusted ? "开启后，已授权的手机可直接连接。" : "开启后，在手机上输入本次配对码。"
+    }
 
     private func updateSharingState() {
         let wasAvailable = active && trusted
@@ -85,15 +114,85 @@ final class Host: ObservableObject {
         trusted = server.trusted
         let available = active && trusted
         if available != wasAvailable { keepAwake = available }
+        if !active {
+            allowSystemSound = false
+            resumeOnWake = false
+        }
     }
 
     func refresh() {
-        capture = CGPreflightScreenCaptureAccess()
-        control = AXIsProcessTrusted()
-        if active && (!capture || !control) { server.stop("权限已关闭，共享已停止。") }
-        if !active && capture && control && message.hasPrefix("允许") {
-            message = trusted ? "开启后，已授权的手机可直接连接。" : "开启后，在手机上输入本次配对码。"
+        let screen = !inputOnly && CGPreflightScreenCaptureAccess()
+        let input = AXIsProcessTrusted()
+        if capture != screen { capture = screen }
+        if control != input { control = input }
+        if active && (!input || (!inputOnly && !screen)) {
+            stop("权限已关闭，共享已停止。")
         }
+    }
+
+    // 窗口关闭后菜单栏仍在运行，监听和权限检查必须跟随 Host 的生命周期。
+    func observeLifecycle() {
+        guard observations.isEmpty else { return }
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.publisher(for: NSWorkspace.willSleepNotification)
+            .sink { [weak self] _ in self?.willSleep() }.store(in: &observations)
+        workspace.publisher(for: NSWorkspace.didWakeNotification)
+            .sink { [weak self] _ in self?.didWake() }.store(in: &observations)
+        workspace.publisher(for: NSWorkspace.sessionDidResignActiveNotification)
+            .sink { [weak self] _ in self?.stop("已切换用户，共享已停止。") }.store(in: &observations)
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in self?.stop() }.store(in: &observations)
+        Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+            .sink { [weak self] now in
+                guard let self else { return }
+                self.refresh()
+                guard self.wakeDeadline != nil else { return }
+                let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+                let ready = session?[kCGSessionOnConsoleKey] as? Bool == true &&
+                    session?[kCGSessionLoginDoneKey] as? Bool == true &&
+                    session?["CGSSessionScreenIsLocked"] as? Bool != true
+                self.resumeIfReady(now: now, sessionReady: ready, addressReady: self.hasLocalAddress)
+            }.store(in: &observations)
+    }
+
+    func willSleep() {
+        guard active else { return }
+        let resume = resumeOnWake && trusted && listening
+        wakeKeepAwake = keepAwake
+        stop(resume ? "唤醒后将在本机已解锁且网络就绪时恢复等待。" : "Mac 已睡眠，共享已停止。")
+        pendingWake = resume
+    }
+
+    func didWake() {
+        if pendingWake { wakeDeadline = Date().addingTimeInterval(60) }
+    }
+
+    func resumeIfReady(now: Date, sessionReady: Bool, addressReady: Bool) {
+        guard pendingWake, let deadline = wakeDeadline else { return }
+        guard now < deadline, server.trusted, canStart else {
+            stop("未能恢复等待。请检查网络和权限后手动开启。")
+            return
+        }
+        guard sessionReady && addressReady else { return }
+        pendingWake = false
+        wakeDeadline = nil
+        start()
+        if active {
+            resumeOnWake = true
+            keepAwake = wakeKeepAwake
+        }
+    }
+
+    func stop(_ reason: String = "已停止共享") {
+        pendingWake = false
+        wakeDeadline = nil
+        server.stop(reason)
+    }
+
+    func forget() {
+        pendingWake = false
+        wakeDeadline = nil
+        server.forget()
     }
 
     func allow(_ screen: Bool) {
@@ -111,16 +210,22 @@ final class Host: ObservableObject {
             }
         }
         refresh()
-        if !control || !capture { message = "在系统设置里允许 PalmDeck。如未更新，请退出重开。" }
+        message = ""
     }
 
     func toggle() {
-        if active { server.stop(); return }
+        if active || pendingWake { stop(); return }
         refresh()
         guard canStart else { return }
         defaults.set(macIP, forKey: "macIP")
         defaults.set(phoneIP, forKey: "phoneIP")
+        start()
+    }
+
+    private func start() {
         message = "正在连接 Tailscale 网络…"
+        server.inputOnly = inputOnly
+        server.allowSystemSound = allowSystemSound && !inputOnly
         server.start(local: macIP, peer: phoneIP)
         updateSharingState()
     }
@@ -128,13 +233,13 @@ final class Host: ObservableObject {
 
 struct HostView: View {
     @ObservedObject var host: Host
-    private let refresh = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+    @State private var inspecting = false
 
     private func address(_ title: String, _ value: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
             Group {
-                if host.active {
+                if host.active || host.pendingWake {
                     Text(value.wrappedValue).textSelection(.enabled)
                 } else {
                     TextField("100.x.x.x", text: value).textFieldStyle(.plain).accessibilityLabel(title)
@@ -152,7 +257,7 @@ struct HostView: View {
                 .font(.system(size: 17)).foregroundStyle(mint)
             VStack(alignment: .leading, spacing: 3) {
                 Text(screen ? "屏幕与系统录音" : "辅助功能").font(.system(size: 14, weight: .medium))
-                Text(screen ? "将主屏幕传到手机，不采集声音" : "操作鼠标和键盘，识别可编辑输入框").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(screen ? "共享屏幕或窗口，声音默认关闭" : "操作鼠标和键盘，识别可编辑输入框").font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer()
             if ready {
@@ -164,22 +269,27 @@ struct HostView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 17) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 11) {
                 Image(systemName: "cursorarrow.motionlines").font(.system(size: 24)).foregroundStyle(mint)
                 Text("PalmDeck").font(.system(size: 24, weight: .bold, design: .rounded))
                 Spacer()
-                Circle().fill(host.active ? mint : .secondary).frame(width: 7, height: 7)
-                Text(host.connected ? "已连接" : host.active ? "等待连接" : "未共享").foregroundStyle(.secondary)
+                Circle().fill(host.listening ? mint : .secondary).frame(width: 7, height: 7)
+                Text(host.stateLabel).foregroundStyle(.secondary)
+                Button("出门前检查") { host.refresh(); inspecting = true }
+                    .popover(isPresented: $inspecting) { ReadinessView(host: host) }
             }
             HStack(spacing: 12) {
                 address("Mac · Tailscale IPv4", $host.macIP)
                 address("手机 · Tailscale IPv4", $host.phoneIP)
             }
+            Toggle("仅控制键鼠，不采集屏幕和声音", isOn: $host.inputOnly)
+                .disabled(host.active || host.pendingWake)
+                .onChange(of: host.inputOnly) { host.refresh() }
             Group {
                 if host.active {
                     VStack(spacing: 12) {
-                        if let pin = host.code {
+                        if let pin = host.code, !pin.isEmpty {
                             Text("一次性配对码").foregroundStyle(.secondary)
                             Text(String(pin.prefix(4)) + " " + String(pin.suffix(4)))
                                 .font(.system(size: 36, weight: .semibold, design: .monospaced))
@@ -192,56 +302,139 @@ struct HostView: View {
                     }
                 } else {
                     VStack(spacing: 7) {
-                        permission(true, host.capture)
-                        Divider()
+                        if !host.inputOnly {
+                            permission(true, host.capture)
+                            Divider()
+                        }
                         permission(false, host.control)
                     }
                 }
-            }.padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 145)
+            }.padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: host.inputOnly && !host.active ? 78 : 136)
                 .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
             if host.trusted {
                 HStack {
                     Label("已记住手机，可免码连接", systemImage: "checkmark.shield.fill")
                         .foregroundStyle(mint)
                     Spacer()
-                    Button(host.active ? "取消授权并停止" : "取消授权") { host.server.forget() }
+                    Button(host.active || host.pendingWake ? "取消授权并停止" : "取消授权") { host.forget() }
                 }
             }
             if host.active && host.trusted {
                 Toggle("等待远程连接时防止 Mac 自动睡眠", isOn: $host.keepAwake)
                     .toggleStyle(.checkbox)
                     .help("每次开启共享时默认勾选，停止共享后失效，不影响锁屏。会增加耗电，建议接电并保持开盖。")
+                Toggle("本次共享在 Mac 唤醒后恢复等待", isOn: $host.resumeOnWake)
+                    .help("唤醒后等待解锁和网络恢复，最多 60 秒。停止共享、切换用户或退出后失效，声音授权不会恢复。")
             }
-            Text(host.addressIssue ?? host.message).font(.system(size: 13)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            if !host.inputOnly && !host.pendingWake {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("允许手机请求共享整台 Mac 的系统声音", isOn: $host.allowSystemSound)
+                    Text("包括其他应用和通知的声音，不采集麦克风。停止共享后关闭。")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
+            Text(host.statusText).font(.system(size: 13)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 .frame(height: 33, alignment: .leading)
             Button(action: host.toggle) {
-                Text(host.active ? "停止共享" : "开启连接")
+                Text(host.pendingWake ? "取消恢复" : host.active ? "停止共享" : "开启连接")
                     .font(.system(size: 15, weight: .semibold))
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(host.active || host.canStart ? ink : Color.white.opacity(0.8))
-                    .background(host.active ? Color(red: 1, green: 0.66, blue: 0.59) :
+                    .foregroundStyle(host.active || host.pendingWake || host.canStart ? ink : Color.white.opacity(0.8))
+                    .background(host.active || host.pendingWake ? Color(red: 1, green: 0.66, blue: 0.59) :
                                     (host.canStart ? mint : Color.white.opacity(0.12)), in: RoundedRectangle(cornerRadius: 12))
                     .contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .disabled(!host.active && !host.canStart)
+                .disabled(!host.active && !host.pendingWake && !host.canStart)
+            Text("关闭窗口后仍在菜单栏运行。停止共享或退出才能关闭连接。")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
         }
-        .padding(26).frame(width: 448).background(ink).preferredColorScheme(.dark)
-        .onAppear { host.refresh(); NSApplication.shared.activate(ignoringOtherApps: true) }
-        .onReceive(refresh) { _ in host.refresh() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in host.server.stop() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in host.server.stop() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in host.server.stop() }
-        .onDisappear { host.server.stop() }
+        .padding(23).frame(width: 468).background(ink).preferredColorScheme(.dark)
+        .onAppear { host.observeLifecycle(); host.refresh() }
     }
+}
+
+private struct ReadinessView: View {
+    @ObservedObject var host: Host
+    @State private var login = SMAppService.mainApp.status
+    @State private var loginError = ""
+
+    private func check(_ ready: Bool, _ detail: String) -> some View {
+        Label(detail, systemImage: ready ? "checkmark.circle.fill" : "exclamationmark.circle")
+            .foregroundStyle(ready ? mint : .orange)
+    }
+
+    private func setLogin(_ enabled: Bool) {
+        loginError = ""
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+        } catch {
+            loginError = "登录项设置未完成。\(error.localizedDescription)"
+        }
+        login = SMAppService.mainApp.status
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text("出门前检查").font(.headline)
+            check(host.addressIssue == nil, host.addressIssue ?? "两端地址格式正确")
+            let local = host.hasLocalAddress
+            check(local, local ? "Mac 地址已在本机隧道上" : "请确认 Tailscale 已开启且 Mac 地址正确")
+            check(host.control, host.control ? "已允许辅助功能" : "需要辅助功能权限")
+            if !host.inputOnly {
+                check(host.capture, host.capture ? "已允许录屏" : "需要录屏权限")
+            }
+            check(host.trusted, host.trusted ? "已记住手机" : "请先在手机上配对并选择记住")
+            check(host.listening, host.listening ? (host.connected ? "手机已连接" : "Mac 正在监听，等待手机连接") : "Mac 尚未就绪")
+            check(host.preventingSleep, host.preventingSleep ? "已阻止闲置睡眠" : "未阻止闲置睡眠")
+            Text("本机检查无法确认外网可达。请用手机关闭 Wi-Fi 后实际连接。保持接电并开盖，防闲置睡眠不阻止锁屏。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Toggle("登录时打开 PalmDeck", isOn: Binding(
+                get: { login == .enabled || login == .requiresApproval }, set: setLogin))
+            if login == .requiresApproval {
+                Button("需要在系统设置中允许登录项…") { SMAppService.openSystemSettingsLoginItems() }
+            } else if !loginError.isEmpty {
+                Text(loginError).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("登录后仍需手动开启共享。").foregroundStyle(.secondary)
+        }
+        .padding(19).frame(width: 345, alignment: .leading)
+    }
+}
+
+private struct HostMenu: View {
+    @ObservedObject var host: Host
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Text("PalmDeck · \(host.stateLabel)")
+        Button("显示控制面板") {
+            openWindow(id: "palmdeck")
+            NSApplication.shared.activate()
+        }
+        if host.active || host.pendingWake {
+            Button(host.pendingWake ? "取消恢复" : "停止共享") { host.stop() }
+        }
+        Divider()
+        Button("退出 PalmDeck") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+    }
+}
+
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 @main
 struct PalmDeckApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject var host = Host()
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     var body: some Scene {
         Window("PalmDeck \(version)", id: "palmdeck") {
             HostView(host: host)
         }.windowResizability(.contentSize)
+        MenuBarExtra("PalmDeck · \(host.stateLabel)", systemImage: host.listening ? "display.and.arrow.down" : "display") {
+            HostMenu(host: host)
+        }
     }
 }

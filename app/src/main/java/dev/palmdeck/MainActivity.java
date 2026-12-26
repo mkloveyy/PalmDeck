@@ -1,6 +1,8 @@
 package dev.palmdeck;
 
 import android.app.Activity;
+import android.app.PictureInPictureParams;
+import android.content.pm.PackageManager;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
@@ -16,6 +18,7 @@ import static android.view.ViewGroup.LayoutParams.*;
 
 public final class MainActivity extends Activity {
     private static final int INK = 0xff091519, MINT = 0xff78f4ce, WHITE = 0xfff1f9f8, MUTED = 0xff9db2b4;
+    private static final int MAX_RETRIES = 4;
     private FrameLayout root;
     private LinearLayout pairing, addresses;
     private Cover cover;
@@ -31,6 +34,26 @@ public final class MainActivity extends Activity {
     private Pad pad;
     private int left, right;
     private boolean keyboard;
+    private boolean pip, resumed, showStats;
+    private View panel;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private int retry;
+    private Pad.ViewState savedView;
+    private boolean deferVideo;
+    private int savedKind;
+    private long savedID;
+    private String savedName;
+    private final Runnable reconnect = () -> {
+        if (resumed && !pip && trusted && !byCode && session == null && retry > 0) startSession("");
+    };
+    private final Runnable followTyping = new Runnable() {
+        @Override public void run() {
+            if (session == null || !session.extended || pad == null || pad.pure() ||
+                    !keyboard || pip || panel != null || !resumed) return;
+            session.link.requestCaret();
+            main.postDelayed(this, 350);
+        }
+    };
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
@@ -56,8 +79,14 @@ public final class MainActivity extends Activity {
             int top = cutout == null ? 0 : cutout.getSafeInsetTop();
             root.setPadding(0, top, 0, Math.max(bottom,cutout == null ? 0 : cutout.getSafeInsetBottom()));
             pairing.setPadding(left, 0, right, 0);
+            if (panel instanceof FrameLayout) layoutSheet(panel);
             cover.setVisibility(isPortrait() && keyboard ? View.GONE : View.VISIBLE);
-            if (pad != null) pad.safeEdge(right);
+            if (pad != null) {
+                pad.safeEdges(left, right);
+                pad.keyboardVisible(keyboard);
+                main.removeCallbacks(followTyping);
+                if (keyboard) main.post(followTyping);
+            }
             return insets;
         });
         prefs = getPreferences(MODE_PRIVATE);
@@ -74,6 +103,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (pad != null && keyboard) {
+            main.removeCallbacks(followTyping);
+            main.post(followTyping);
+        }
         // 从 Tailscale 切回来时只补空白字段，不覆盖手动输入。
         if (addresses.getVisibility() == View.VISIBLE && phone.length() == 0)
             phone.setText(vpnAddress());
@@ -86,6 +120,7 @@ public final class MainActivity extends Activity {
     }
 
     private void immersive() {
+        if (pip) return;
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller == null) return;
@@ -127,8 +162,33 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(next);
         if (pad != null) pad.cancel();
         arrangePairing();
+        if (panel instanceof FrameLayout) layoutSheet(panel);
         root.requestApplyInsets();
         immersive();
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean active, Configuration config) {
+        super.onPictureInPictureModeChanged(active, config);
+        pip = active;
+        if (active && pad == null && retry > 0) disconnect("已取消自动重连");
+        if (pad != null) pad.inPip(active);
+        if (!active) immersive();
+    }
+
+    private void pictureInPicture() {
+        if (pad == null || pad.pure()) { tip("开启画面后可使用画中画"); return; }
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            tip("此设备不支持画中画"); return;
+        }
+        hideKeyboard();
+        pip = true;
+        pad.inPip(true);
+        try {
+            if (enterPictureInPictureMode(new PictureInPictureParams.Builder().build())) return;
+        } catch (IllegalStateException | SecurityException ignored) { }
+        pip = false;
+        if (pad != null) pad.inPip(false);
+        tip("请检查系统是否允许 PalmDeck 使用画中画");
     }
     private void arrangePairing() {
         boolean vertical = isPortrait();
@@ -200,7 +260,8 @@ public final class MainActivity extends Activity {
         connect.setGravity(Gravity.CENTER);
         connect.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x3f003b37), rounded(MINT, 0), null));
         connect.setOnClickListener(v -> {
-            if (addresses.isShown()) saveAddresses();
+            if (retry > 0) disconnect("已取消自动重连");
+            else if (addresses.isShown()) saveAddresses();
             else connect();
         });
         connect.setFocusable(true);
@@ -306,6 +367,7 @@ public final class MainActivity extends Activity {
             return;
         }
         hideKeyboard();
+        if (!macIP.equals(target) || !phoneIP.equals(source)) forgetView();
         macIP = target;
         phoneIP = source;
         prefs.edit().putString("macIP", target).putString("phoneIP", source).apply();
@@ -379,7 +441,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connect() {
-        if (session != null) return;
+        if (session != null || retry > 0 || pip || !resumed) return;
         String code = byCode ? pin.getText().toString() : "";
         if (byCode && !code.matches("[0-9]{8}")) {
             feedback.setText("请输入 Mac 上显示的 8 位数字");
@@ -387,20 +449,32 @@ public final class MainActivity extends Activity {
             pin.requestFocus();
             return;
         }
+        startSession(code);
+    }
+    private void startSession(String code) {
         hideKeyboard();
         root.requestFocus();
         feedback.setTextColor(MUTED);
-        feedback.setText("正在通过 Tailscale 连接…");
-        connect.setEnabled(false);
-        connect.setText("正在连接…");
+        feedback.setText(retry == 0 ? "正在通过 Tailscale 连接…" : "正在重新连接  ·  " + retry + " / " + MAX_RETRIES);
+        connect.setEnabled(retry > 0);
+        connect.setText(retry == 0 ? "正在连接…" : "取消重连");
+        edit.setVisibility(View.INVISIBLE);
+        useCode.setVisibility(View.GONE);
         session = new Session();
         session.register = byCode && remember.isChecked();
-        session.link.connect(code, !byCode || session.register ? new DeviceKey() : null);
+        session.link.connect(code, !byCode || session.register ? new DeviceKey() : null, deferVideo);
     }
 
     private final class Session implements Link.Listener {
         final Link link = new Link(this, macIP, phoneIP);
         boolean register, modern, rejected;
+        boolean extended, inputOnly, wantsAudio, waitingSource, firstFrame, restoring;
+        long connectedAt;
+        int kind;
+        long id;
+        String name = "主显示器";
+        String latestStats = "正在测量…";
+        volatile RemoteSound sound;
         @Override public void capabilities() {
             runOnUiThread(() -> {
                 if (session != this || pad == null) return;
@@ -419,7 +493,10 @@ public final class MainActivity extends Activity {
         @Override public void remembered(boolean success) {
             runOnUiThread(() -> {
                 if (session != this) return;
-                if (success) rememberMac();
+                if (success) {
+                    rememberMac();
+                    byCode = false;
+                }
                 Toast.makeText(MainActivity.this, success ? "Mac 已记住这台手机，下次可免码连接" :
                         "本次未能保存配对，请在 Mac 上检查授权", Toast.LENGTH_LONG).show();
             });
@@ -431,12 +508,20 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (session != this) return;
                 if (!byCode && !prefs.contains("pairedMac")) rememberMac();
+                connectedAt = SystemClock.elapsedRealtime();
                 pin.setText("");
                 pairing.setVisibility(View.GONE);
                 pad = new Pad(MainActivity.this, link, x, y);
-                pad.safeEdge(right);
+                pad.safeEdges(left, right);
                 root.addView(pad);
                 pad.requestFocus();
+                if (!deferVideo) {
+                    pad.restoreView(savedView);
+                    forgetView();
+                } else {
+                    restoring = true;
+                    busy("正在恢复上次的画面…","无法核对上次的画面，请重新连接",10000);
+                }
                 if (register) pad.postDelayed(() -> {
                     if (session == this && !modern)
                         Toast.makeText(MainActivity.this,"请将 Mac 端升级到 0.2，才能记住这台手机",Toast.LENGTH_LONG).show();
@@ -448,13 +533,182 @@ public final class MainActivity extends Activity {
         @Override public void frame(byte[] jpeg) {
             Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg,0,jpeg.length);
             if (bitmap == null) return;
-            runOnUiThread(() -> { if (session == this && pad != null) pad.frame(bitmap); });
+            runOnUiThread(() -> {
+                if (session != this || pad == null || ((waitingSource || restoring) && !firstFrame)) return;
+                pad.frame(bitmap);
+                if (firstFrame) {
+                    firstFrame = false;
+                    link.confirmSource();
+                    finishSwitch();
+                }
+            });
+        }
+        private void finishSwitch() {
+            if (restoring) pad.restoreView(savedView);
+            restoring = false;
+            forgetView();
+            dismissPanel();
         }
         @Override public void focus(boolean editable) {
             runOnUiThread(() -> {
-                if (session != this || pad == null || pad.pure()) return;
+                if (session != this || pad == null || pad.pure() || !resumed || pip || panel != null) return;
                 if (editable && !keyboard) showKeyboard();
-                else if (!editable && keyboard) hideKeyboard();
+                else if (!editable) {
+                    pad.caret(-1, -1);
+                    if (keyboard) hideKeyboard();
+                }
+            });
+        }
+        @Override public void extended() {
+            runOnUiThread(() -> {
+                if (session != this || pad == null) return;
+                extended = true;
+                pad.extended(true);
+                if (!restoring) return;
+                if (savedKind != 0) link.sources();
+                else {
+                    link.resumePad();
+                    finishSwitch();
+                }
+            });
+        }
+
+        @Override public void inputOnly(boolean only) {
+            runOnUiThread(() -> {
+                if (session != this || pad == null) return;
+                if (only && restoring && savedKind != 0) {
+                    disconnect("Mac 仅允许键鼠，无法恢复上次的画面，请重新连接");
+                    return;
+                }
+                inputOnly = only;
+                pad.inputOnly(only);
+                if (only) {
+                    stopAudio();
+                    restoring = waitingSource = firstFrame = false;
+                    forgetView();
+                    dismissPanel();
+                    tip("这台 Mac 仅允许触控板和键盘");
+                }
+            });
+        }
+
+        int pendingKind;
+        long pendingID;
+        String pendingName;
+        boolean listing;
+        @Override public void sources(int[] kinds, long[] ids, String[] names) {
+            runOnUiThread(() -> {
+                if (session != this || pad == null || inputOnly || waitingSource || firstFrame ||
+                        (!restoring && !listing)) return;
+                listing = false;
+                if (restoring) {
+                    for (int i = 0; i < ids.length; i++) {
+                        if (kinds[i] == savedKind && ids[i] == savedID && names[i].equals(savedName)) {
+                            choose(kinds[i], ids[i], names[i]);
+                            return;
+                        }
+                    }
+                    // 之前的窗口消失时，不自动改为显示整张桌面。
+                    disconnect("上次的画面已变化，请重新连接并选择画面");
+                    return;
+                }
+                LinearLayout list = sheet("窗口与显示器");
+                for (int i = 0; i < ids.length; i++) {
+                    final int j = i;
+                    String type = kinds[i] == 2 ? "窗口" : "屏幕";
+                    boolean selected = kinds[i] == kind && ids[i] == id;
+                    action(list, names[i], selected ? "当前" : type, () -> choose(kinds[j], ids[j], names[j]));
+                }
+            });
+        }
+
+        void choose(int nextKind, long nextID, String nextName) {
+            if (waitingSource || firstFrame || session != this) return;
+            pendingKind = nextKind;
+            pendingID = nextID;
+            pendingName = nextName;
+            waitingSource = true;
+            busy("正在切换画面…","画面切换超时，请重新连接",12000);
+            link.selectSource(nextKind, nextID);
+        }
+        @Override public void sourceChanged(boolean ok, float x, float y) {
+            runOnUiThread(() -> {
+                if (session != this || pad == null || !waitingSource) return;
+                waitingSource = false;
+                if (!ok) {
+                    if (restoring) {
+                        disconnect("上次的画面不可用，请重新连接");
+                    } else {
+                        dismissPanel();
+                        tip("无法切换，请检查窗口是否已关闭或最小化");
+                    }
+                    return;
+                }
+                firstFrame = true;
+                kind = pendingKind;
+                id = pendingID;
+                name = pendingName;
+                pad.sourceChanged(x, y);
+            });
+        }
+        @Override public void caret(float x, float y) {
+            runOnUiThread(() -> {
+                if (session == this && pad != null && !pip && panel == null) pad.caret(x,y);
+            });
+        }
+        @Override public void stats(String value) {
+            runOnUiThread(() -> {
+                if (session != this || pad == null) return;
+                latestStats = value;
+                if (showStats) pad.stats(value);
+            });
+        }
+        @Override public void notice(String message) {
+            runOnUiThread(() -> { if (session == this) tip(message); });
+        }
+        @Override public void audio(byte[] pcm) {
+            RemoteSound output = sound;
+            if (output != null) output.offer(pcm);
+        }
+        void stopAudio() {
+            wantsAudio = false;
+            RemoteSound output = sound;
+            sound = null;
+            if (output != null) output.stop();
+        }
+        @Override public void soundState(boolean enabled) {
+            runOnUiThread(() -> {
+                if (session != this) return;
+                if (!enabled) { stopAudio(); return; }
+                if (!wantsAudio || pad == null || pad.pure()) { stopAudio(); link.audio(false); return; }
+                if (sound == null) sound = new RemoteSound(() -> runOnUiThread(() -> {
+                    if (session != this) return;
+                    stopAudio();
+                    link.audio(false);
+                    tip("无法播放系统声音，请检查音频设备");
+                }));
+            });
+        }
+        @Override public void interrupted(String reason) {
+            runOnUiThread(() -> {
+                if (session != this) return;
+                // 短暂握手成功后又掉线，仍计入同一轮重试。
+                if (pad != null && SystemClock.elapsedRealtime() - connectedAt >= 30000) retry = 0;
+                if (!trusted || byCode || !resumed || pip || rejected || retry >= MAX_RETRIES ||
+                        (retry == 0 && pad == null)) {
+                    disconnect(reason);
+                    return;
+                }
+                saveView();
+                closeSession();
+                retry++;
+                showPairing(false);
+                edit.setVisibility(View.INVISIBLE);
+                useCode.setVisibility(View.GONE);
+                connect.setEnabled(true);
+                connect.setText("取消重连");
+                feedback.setText("网络中断，正在重连  ·  " + retry + " / " + MAX_RETRIES);
+                main.postDelayed(reconnect, 1000L << (retry - 1));
             });
         }
         @Override public void closed(String reason) {
@@ -462,28 +716,182 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void tip(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
+
+    private void dismissPanel() {
+        if (panel == null) return;
+        root.removeView(panel);
+        panel = null;
+        if (session != null) session.listing = false;
+        if (pad != null) pad.requestFocus();
+    }
+
+    private void layoutSheet(View shade) {
+        int available = getResources().getDisplayMetrics().widthPixels - left - right;
+        int margin = Math.max(dp(16), (available - dp(410))/2);
+        shade.setPadding(left + margin, dp(12), right + margin, dp(12));
+    }
+
+    private LinearLayout sheet(String heading) {
+        dismissPanel();
+        pad.cancel();
+        hideKeyboard();
+        FrameLayout shade = new FrameLayout(this);
+        shade.setBackgroundColor(0xa0051012);
+        shade.setOnClickListener(v -> dismissPanel());
+        layoutSheet(shade);
+        ScrollView scroller = new ScrollView(this);
+        scroller.setBackground(rounded(0xff102226,0xff395256));
+        scroller.setOnClickListener(v -> {});
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), dp(14));
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(label(heading,18, WHITE,true),new LinearLayout.LayoutParams(0, WRAP_CONTENT,1));
+        TextView close = label("关闭",14,MINT,false);
+        close.setGravity(Gravity.CENTER);
+        close.setOnClickListener(v -> dismissPanel());
+        header.addView(close,dp(48),dp(48));
+        box.addView(header, MATCH_PARENT, WRAP_CONTENT);
+        scroller.addView(box,MATCH_PARENT,WRAP_CONTENT);
+        shade.addView(scroller,new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER));
+        panel = shade;
+        root.addView(panel);
+        return box;
+    }
+
+    private void action(LinearLayout box, String name, String state, Runnable run) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14),dp(9),dp(14),dp(9));
+        row.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x365adbb4),
+                rounded(0xff193336,0),null));
+        TextView text = label(name,15,WHITE,false);
+        text.setMaxLines(2);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(text,new LinearLayout.LayoutParams(0, WRAP_CONTENT,1));
+        TextView value = label(state,13,MINT,false);
+        value.setPadding(dp(10),0,0,0);
+        row.addView(value);
+        row.setMinimumHeight(dp(48));
+        row.setFocusable(true);
+        row.setOnClickListener(v -> run.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        box.addView(row,lp);
+    }
+
+    private void busy(String message, String failure, int timeout) {
+        dismissPanel();
+        hideKeyboard();
+        pad.cancel();
+        TextView wait = label(message,15,MINT,true);
+        wait.setBackgroundColor(INK);
+        wait.setGravity(Gravity.CENTER);
+        wait.setClickable(true);
+        wait.setFocusableInTouchMode(true);
+        panel = wait;
+        root.addView(wait);
+        wait.requestFocus();
+        // 一次等待对应一个遮罩，之前的超时不能结束后一次切换。
+        wait.postDelayed(() -> { if (panel == wait) disconnect(failure); },timeout);
+    }
+
+    void showTools() {
+        Session s = session;
+        if (s == null || pad == null || pip || s.restoring || s.firstFrame || s.waitingSource) return;
+        LinearLayout box = sheet("会话工具");
+        TextView detail = label(s.inputOnly ? "Mac 仅允许键鼠" : s.extended ? s.name : "窗口与系统声音需要 Mac 0.4.0",13,MUTED,false);
+        detail.setMaxLines(2);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
+        detail.setPadding(dp(3),0,dp(3),dp(6));
+        box.addView(detail);
+        if (s.extended && !pad.pure()) {
+            action(box,"窗口与显示器","选择 ›",() -> {
+                if (s.listing) return;
+                s.listing = true;
+                detail.setText("正在获取可共享的窗口…");
+                s.link.sources();
+                detail.postDelayed(() -> {
+                    if (session == s && s.listing && detail.isAttachedToWindow()) {
+                        s.listing = false;
+                        detail.setText("未收到窗口列表，请重试");
+                    }
+                }, 7000);
+            });
+            action(box,"系统声音",s.wantsAudio ? "关闭" : "开启",() -> {
+                dismissPanel();
+                if (s.wantsAudio) { s.stopAudio(); s.link.audio(false); }
+                else {
+                    s.wantsAudio = true;
+                    s.link.audio(true);
+                }
+            });
+        }
+        if (!pad.pure()) action(box,"画中画","仅观看",() -> { dismissPanel(); pictureInPicture(); });
+        action(box,"性能统计",showStats ? "隐藏" : "显示",() -> {
+            showStats = !showStats;
+            pad.stats(showStats ? s.latestStats : "");
+            dismissPanel();
+        });
+        action(box,"断开连接",trusted ? "保留配对" : "结束本次",() -> disconnect("已断开连接"));
+    }
+
     void toggleKeyboard() { if (keyboard) hideKeyboard(); else showKeyboard(); }
     private void showKeyboard() {
-        if (pad == null) return;
+        if (pad == null || pip || panel != null) return;
         pad.requestFocus();
         ime.restartInput(pad);
         ime.showSoftInput(pad, InputMethodManager.SHOW_IMPLICIT);
     }
     void hideKeyboard() { ime.hideSoftInputFromWindow(root.getWindowToken(), 0); }
 
-    private void disconnect(String reason) {
-        if (session == null) return;
+    private void saveView() {
+        // 重试握手或恢复尚未完成时，不用空白触控板覆盖原来源。
+        if (pad == null || session.restoring) return;
+        Session s = session;
+        savedView = s.waitingSource ? null : pad.saveView();
+        savedKind = s.waitingSource ? s.pendingKind : s.kind;
+        savedID = s.waitingSource ? s.pendingID : s.id;
+        savedName = s.waitingSource ? s.pendingName : s.name;
+        // 只在上一会话确认支持扩展时请求延迟采集，旧版沿用原握手。
+        deferVideo = s.extended && (savedKind != 0 || savedView != null && savedView.pure);
+    }
+
+    private void forgetView() {
+        savedView = null;
+        deferVideo = false;
+        savedKind = 0;
+        savedID = 0;
+        savedName = null;
+    }
+
+    private void closeSession() {
+        main.removeCallbacks(reconnect);
+        main.removeCallbacks(followTyping);
+        dismissPanel();
         hideKeyboard();
         if (pad != null) {
             pad.cancel();
             root.removeView(pad);
             pad = null;
         }
-        boolean rejected = session.rejected;
-        session.link.close();
-        session = null;
+        if (session != null) {
+            session.stopAudio();
+            session.link.close();
+            session = null;
+        }
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         pairing.setVisibility(View.VISIBLE);
+    }
+
+    private void disconnect(String reason) {
+        if (session == null && retry == 0) return;
+        boolean rejected = session != null && session.rejected;
+        closeSession();
+        retry = 0;
+        forgetView();
         showPairing(!trusted || rejected);
         connect.setEnabled(true);
         feedback.setText(reason);
@@ -491,11 +899,20 @@ public final class MainActivity extends Activity {
         root.requestFocus();
     }
     @Override public void onBackPressed() {
-        if (session != null) disconnect(trusted ? "已断开，可直接重新连接" : "已断开，请用 Mac 显示的新配对码重连");
+        if (panel instanceof FrameLayout) dismissPanel();
+        else if (retry > 0 && pad == null) disconnect("已取消自动重连");
+        else if (session != null) disconnect(trusted ? "已断开，可直接重新连接" : "已断开，请用 Mac 显示的新配对码重连");
         else if (addresses.isShown() && !macIP.isEmpty()) loadAddresses();
         else super.onBackPressed();
     }
+    @Override protected void onPause() {
+        resumed = false;
+        main.removeCallbacks(followTyping);
+        if (retry > 0 && pad == null) disconnect("已取消自动重连");
+        super.onPause();
+    }
     @Override protected void onStop() {
+        // 画中画仍可见时只会暂停；完全不可见后结束共享与声音。
         disconnect(trusted ? "已暂停共享，可直接重新连接" : "已暂停共享，请用新的配对码连接");
         super.onStop();
     }

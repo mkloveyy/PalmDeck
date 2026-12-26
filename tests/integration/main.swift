@@ -3,15 +3,50 @@ import CoreGraphics
 
 // 只记录协议层收到的事件，不链接真实桌面实现。
 var events: [String] = []
+final class SystemSound {
+    private var active = false
+    private static var starts = 0
+    func start(onPacket: @escaping (Data) -> Void, onError: @escaping (String) -> Void) {
+        events.append("audio on")
+        active = true
+        onPacket(Data([0x11, 0x22, 0x33, 0x44]))
+        // 第三次播放时模拟 Mac 用户在会话中撤销声音授权。
+        Self.starts += 1
+        if Self.starts == 3 { server.allowSystemSound = false }
+    }
+    func stop() {
+        if active { events.append("audio off") }
+        active = false
+    }
+}
+
 final class Desktop {
-    func start(onFrame: @escaping (Data) -> Void, onError: @escaping (String) -> Void) {
+    private var frame: ((Data) -> Void)?
+    private let picture = try! Data(contentsOf: URL(fileURLWithPath: "picture.jpg"))
+    func start(waitForSource: Bool, onFrame: @escaping (Data) -> Void, onError: @escaping (String) -> Void) {
+        frame = onFrame
+        if waitForSource { events.append("prepare"); return }
         events.append("start")
-        let picture = try! Data(contentsOf: URL(fileURLWithPath: "picture.jpg"))
         onFrame(picture)
         onFrame(picture)
     }
     func setHD(_ enabled: Bool, completion: @escaping (Bool) -> Void) { completion(enabled) }
-    func stop() { events.append("stop") }
+    func stop() {
+        if frame != nil { events.append("stop") }
+        frame = nil
+    }
+    func videoSources(completion: @escaping ([(UInt8, UInt32, String)]) -> Void) {
+        completion([(1, 101, "副屏"), (2, 0xf1234567, "备忘录 📝")])
+    }
+    func chooseSource(kind: UInt8, id: UInt32, completion: @escaping (Bool) -> Void) {
+        let valid = (kind, id) == (1, 101) || (kind, id) == (2, 0xf1234567) || (kind, id) == (0, 0)
+        if valid { events.append("source \(kind)") }
+        completion(valid)
+        if valid { frame?(picture) }
+    }
+    func resetSource() {}
+    func shortcut(key: UInt8, flags: UInt8) { events.append("shortcut \(key) \(flags)") }
+    func focusPoint() -> CGPoint? { CGPoint(x: 0.27, y: 0.76) }
     func cursor() -> (Double, Double) { (0.33, 0.67) }
     func focusedEditor() -> Bool { events.append("focus"); return true }
     func frontWindow() -> CGRect? { CGRect(x: 0.12, y: 0.21, width: 0.43, height: 0.56) }
@@ -35,6 +70,21 @@ func finish(_ error: String? = nil) -> Never {
     if let error { FileHandle.standardError.write(Data((error + "\n").utf8)) }
     exit(error == nil ? 0 : 1)
 }
+// 测试进程的独立控制管道模拟 Mac 上的按钮，手机协议没有停止监听或撤销授权的命令。
+FileHandle.standardInput.readabilityHandler = { pipe in
+    guard let command = pipe.availableData.first else { pipe.readabilityHandler = nil; return }
+    DispatchQueue.main.async {
+        restarting = true
+        if command == 1 { server.forget() } else { server.stop() }
+        guard !server.running, events.isEmpty || events.last == "stop" else { finish("停止后仍在共享") }
+        guard Server(defaults: defaults).trusted == (command != 1) else { finish("停止或撤销后的配对状态不符") }
+        // NWListener.cancel() 异步释放端口，模拟用户重新点击开启。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            restarting = false
+            server.start()
+        }
+    }
+}
 server.status = { message, pin, active in
     if restarting { return }
     if active { paired = true; return }
@@ -42,34 +92,41 @@ server.status = { message, pin, active in
     if paired {
         paired = false
         sessions += 1
-        let expected = sessions == 1
-            ? ["start", "pointer 21 80 1", "pointer 21 80 0", "focus",
-               "scroll -23 74", "text 你好，Mac 👋", "key 36", "stop",
-               "pointer 52 34 2", "pointer 52 34 0", "start", "stop"]
-            : ["start", "stop"]
+        let expected: [String]
+        switch sessions {
+        case 1:
+            expected = ["start", "pointer 21 80 1", "pointer 21 80 0", "focus",
+                        "scroll -23 74", "text 你好，Mac 👋", "key 36", "stop",
+                        "pointer 52 34 2", "pointer 52 34 0", "start", "stop"]
+        case 2:
+            expected = ["prepare", "source 2", "key 36", "stop"]
+        case 3:
+            expected = ["prepare", "source 1", "key 36", "stop"]
+        case 4:
+            expected = ["key 36", "start", "stop"]
+        case 5:
+            expected = ["start", "audio on", "audio off", "audio on", "audio off", "stop",
+                        "start", "audio on", "audio off", "source 1", "source 2",
+                        "shortcut 8 1", "source 0", "stop"]
+        case 8:
+            expected = ["shortcut 8 1"]
+        default:
+            expected = ["start", "stop"]
+        }
         guard events == expected else { finish("第 \(sessions) 次连接事件不符，实际为 \(events)") }
         events.removeAll()
         if sessions == 1 {
             // 旧版和新版共用这个偏好键。换一个服务实例读取，避免只验证内存状态。
             guard defaults.data(forKey: "trustedXiaomiPublicKey") != nil,
                   Server(defaults: defaults).trusted else { finish("重启后没有读到原配对") }
+            server.allowSystemSound = true
         }
-        if sessions == 2 {
-            // 已完成一次免码连接，模拟在 Mac 上撤销授权后重新开启连接。
-            restarting = true
-            DispatchQueue.main.async {
-                server.forget()
-                guard !server.running else { finish("取消授权后仍在监听") }
-                guard !Server(defaults: defaults).trusted else { finish("重启后仍保留已撤销配对") }
-                // NWListener.cancel() 异步释放端口，模拟用户重新点击开启。
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    restarting = false
-                    server.start()
-                }
-            }
-            return
+        if sessions == 5 { server.allowSystemSound = false }
+        if sessions == 7 {
+            server.inputOnly = true
+            server.allowSystemSound = true // 仅键鼠模式优先，仍不允许录制声音。
         }
-        if sessions == 3 { finish() }
+        if sessions == 8 { finish() }
     }
     FileHandle.standardOutput.write(Data((pin + "\n").utf8))
 }

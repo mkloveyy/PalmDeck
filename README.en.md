@@ -1,12 +1,18 @@
 # PalmDeck
 
-[简体中文](README.md) · [Download v0.3.1](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.3.1) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.1-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.0.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/SHA256SUMS)
+[简体中文](README.md) · [Release v0.4.0](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.0) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/SHA256SUMS)
 
 Control your Mac from an Android phone over Tailscale. In landscape, the whole screen works as a trackpad. In portrait, you can see the desktop above your fingers. Sitting in front of your Mac? Tap the mode button to turn off the video and use just the trackpad.
 
 ![PalmDeck's Android controls with a simulated Mac desktop](assets/demo.gif)
 
-*Rendered with the released Android UI and a simulated Mac desktop. The timing illustrates the gestures and does not measure network latency.*
+*The demo and setup screenshots below show PalmDeck 0.3.x. The demo uses a simulated Mac desktop to illustrate gestures. Its timing does not measure network latency.*
+
+## Upgrading from 0.3.x
+
+**Install the new APK over the existing app. Do not uninstall PalmDeck or clear its data.** The 0.4.0 APK uses the same signing key as the 0.3.0 release. On the Mac, quit PalmDeck, replace the app in the same location, then reopen it and start sharing. A remembered phone can reconnect to the same Mac without a new pairing code.
+
+You can upgrade in either order. Android 0.3.0 still works with Mac 0.4.0 in normal screen sharing mode. Android 0.4.0 can reconnect automatically and use picture-in-picture with Mac 0.3.1. Update **both devices** for window and display selection, system audio, the shortcut bar, text cursor tracking and the Mac's input-only mode.
 
 ## Try these gestures
 
@@ -16,14 +22,15 @@ Control your Mac from an Android phone over Tailscale. In landscape, the whole s
 | Right-click or scroll | Tap with two fingers to right-click. Slide both fingers together to scroll. |
 | Drag | Touch and hold, then move your finger. |
 | Read small text | Pinch to zoom from 1× to 4×. Or select a window and tap **放大窗口** to zoom in on it. Tap **还原** to zoom out. |
-| Type | Click a text field. If the keyboard stays hidden, tap the keyboard icon. |
+| Type | Click a text field. If the keyboard stays hidden, tap the keyboard icon. In supported apps, the view follows the text cursor and returns to its original position when you dismiss the keyboard. |
+| Use shortcuts | Tap Cmd, Opt, Ctrl or Shift above the keyboard, then press a key. The bar also has Esc, Tab and arrow keys. |
 | Rotate | Tap **横屏** for landscape or **竖屏** for portrait. Hold the button to follow system rotation again. |
 
 ## Install and pair
 
 You need **Android 9 or later** and **macOS 14 or later**. Connect both devices to the same [Tailscale](https://tailscale.com/download) network. You can leave macOS Screen Sharing off. The app controls are in Chinese.
 
-The v0.3.1 release includes one Mac app for Apple silicon and Intel. It ships with the unchanged **Android 0.3.0** APK. If you already have that APK, update only the Mac.
+The same Mac download works on Apple silicon and Intel.
 
 1. Download the ZIP, APK and checksum file above. To check both downloads, run `shasum -a 256 -c SHA256SUMS` in the folder containing all three files.
 2. **Mac** — Unzip the archive, move `PalmDeck.app` to `~/Applications` and open it. The app is locally signed. Apple hasn't notarized it. If macOS blocks it, see [Apple's guide to opening apps safely](https://support.apple.com/en-us/102445).
@@ -32,32 +39,43 @@ The v0.3.1 release includes one Mac app for Apple silicon and Intel. It ships wi
 
 <p align="center"><img src="assets/android.png" width="650" alt="Android setup showing the Mac and phone Tailscale IPv4 fields"></p>
 
-5. **Mac** — Click **去允许** to grant Screen Recording and Accessibility permissions. Reopen PalmDeck if prompted, then click **开启连接** to start sharing.
+5. **Mac** — Click **去允许** to grant Accessibility and Screen Recording permissions. For keyboard and trackpad control without screen or audio capture, select **仅控制键鼠，不采集屏幕和声音** before connecting. This mode only needs Accessibility. Reopen PalmDeck if prompted, then click **开启连接** to start sharing.
 6. **Android** — Tap **保存地址** and enter the eight-digit code shown on the Mac. To skip the code next time, check **记住这台手机，下次免码连接**. Only do this on a phone you control. Tap **连接 Mac**.
 
 <p align="center"><img src="assets/mac.png" width="378" alt="PalmDeck on macOS with sample addresses and permission controls"></p>
 
-**Before you leave home**, disconnect, turn off Wi-Fi on the phone and tap **连接 Mac** again over mobile data. Check that you can see the desktop and move the pointer. macOS may ask you to approve screen capture on the Mac itself.
+**Before you leave home**, click **出门前检查** on the Mac to check the local setup. Then disconnect, turn off Wi-Fi on the phone and tap **连接 Mac** again over mobile data. Check that the pointer moves and, if sharing video, that you can see the desktop. macOS may ask you to approve screen capture on the Mac itself.
+
+## Session tools
+
+Tap **•••** on the phone while viewing the Mac.
+
+| Tool | What it does |
+| --- | --- |
+| 窗口与显示器 | Switch to one window or another display already available to macOS. PalmDeck does not create a virtual display. |
+| 系统声音 | Listen to Mac system audio. First enable **允许手机请求共享整台 Mac 的系统声音** on the Mac. Audio is off by default and stops when you disconnect or switch to trackpad-only mode. |
+| 画中画 | Keep a view-only window open while using other apps, if Android allows picture-in-picture. |
+| 性能统计 | View incoming frame rate and media bitrate. Round-trip time requires Mac 0.4.0. |
+
+**What the phone can see and hear.** Normal sharing starts on the main display. Opening the source picker sends available window titles to the phone. Selecting a window limits the picture, but system shortcuts can still affect other apps. System audio includes other apps and notifications even when viewing a single window. It uses about 11.5 MB per minute before network overhead. PalmDeck does not capture the microphone.
 
 ## Common questions
 
-**Can I leave my Mac unattended?** After pairing, PalmDeck prevents idle sleep by default while sharing. Keep Tailscale connected and leave your laptop plugged in with the lid open. Your Mac can still lock, and you can put it to sleep manually. Start sharing again after a restart.
+**Can I leave my Mac unattended?** After pairing, PalmDeck prevents idle sleep by default while sharing. Keep Tailscale connected and leave your laptop plugged in with the lid open. You can opt to resume listening after the Mac wakes. PalmDeck waits up to 60 seconds for the Mac to be unlocked and the network to return. It cannot wake or unlock the Mac. Opening PalmDeck at login is optional. Start sharing manually after a restart.
 
-**Why did the session end?** Pressing Back or putting PalmDeck in the background disconnects the phone. A remembered phone can reconnect by tapping **连接 Mac**. Otherwise, enter a fresh code from the Mac.
+**What if the network drops?** A remembered phone in the foreground retries after delays of 1, 2, 4 and 8 seconds. If it cannot confirm the previous window or secondary display, it stops instead of switching to the main display. Leaving the app without picture-in-picture ends the session. Tap **连接 Mac** to reconnect manually.
 
-**Can I reduce lag?** Tap **高清** to switch from HD (up to 2560 pixels on the long edge at 15 fps) to **流畅** (up to 1600 pixels at 20 fps). Actual frame rates vary. PalmDeck streams JPEG frames of the main display without audio. The mode button in the top right stops screen capture and transmission while you use the trackpad.
+**Can I reduce lag?** Tap **高清** to switch from HD (up to 2560 pixels on the long edge at 15 fps) to **流畅** (up to 1600 pixels at 20 fps). Actual frame rates vary. Tap the mode button in the top right to stop screen capture and use only the trackpad and keyboard.
 
-**Will an update keep my pairing?** Quit PalmDeck on the Mac and replace the app in the same location. Install Android updates over the existing app without uninstalling it. Pair again if you switch Macs.
+**Is zooming the same as sharing one window?** **放大窗口** magnifies part of the current picture on your phone. To capture a single window, use **窗口与显示器**. If another window blocks clicks, bring the target window to the front on your Mac.
 
-**Which devices have been tested?** We tried PalmDeck on a Xiaomi phone and an Apple silicon Mac running macOS 26.3. Automated UI tests cover Android 15. The Intel build passed pairing, simulated desktop and idle sleep tests under Rosetta. We haven't tested screen capture or input on an Intel Mac.
-
-**Can I share just one window?** This release captures the full main display. Window zoom changes the view on your phone. Close or move sensitive windows before sharing.
+**What has been tested?** Version 0.4.0 passed 31 Android 15 Robolectric tests and Mac tests on Apple silicon and under Rosetta using simulated desktops and synthetic audio. The earlier Xiaomi and Apple silicon hands-on trial covered 0.3.x. End-to-end testing on a physical phone and Mac, including an Intel Mac, is still pending for 0.4.0.
 
 [Report an installation, keyboard or connection issue](https://github.com/mkloveyy/PalmDeck/issues/new/choose). Leave out IP addresses, pairing codes, keys and private screen content. [Report security vulnerabilities privately](https://github.com/mkloveyy/PalmDeck/security/advisories/new).
 
 ## Stop sharing and revoke access
 
-- To stop listening and keep the pairing, click **停止共享** or press ⌘Q on the Mac. To remove a lost phone, click **取消授权并停止** while sharing or **取消授权** when stopped.
+- Closing the Mac window leaves PalmDeck running in the menu bar. To stop listening and keep the pairing, click **停止共享** or press ⌘Q on the Mac. To remove a lost phone, click **取消授权并停止** while sharing or **取消授权** when stopped.
 - The Mac remembers one phone's public key. The phone signs a fresh challenge with its private key in Android Keystore. PalmDeck discards the pairing code. Anyone who can unlock a remembered phone may be able to connect without another fingerprint check.
 - PalmDeck requires two distinct IPv4 addresses in `100.64.0.0/10`. The Mac listens on TCP port `48271` at the configured address and accepts only the configured phone address. An IP address alone cannot prove identity.
 - PalmDeck relies on Tailscale for transport encryption. It has no additional TLS layer or independent check of the Mac's identity. Verify the target device, [restrict access in Tailscale](https://tailscale.com/docs/features/access-control/acls) and never forward this port to the public internet.
@@ -81,7 +99,7 @@ On a Mac, install Xcode Command Line Tools, JDK 21 and Gradle (tested with 9.2.1
 ./build.sh --init-key  # First build only. Use ./build.sh for subsequent builds.
 ./build-mac.sh         # Build and sign the universal Mac app.
 ./tests/run.sh         # Download test dependencies on the first run.
-./package.sh           # Write both packages and SHA256SUMS to build/release/0.3.1/.
+./package.sh           # Write both packages and SHA256SUMS to build/release/0.4.0/.
 ```
 
 Back up `.tools/signing/` privately. Android requires [the same signing key](https://developer.android.com/studio/publish/app-signing) for in-place updates. An APK signed with your own key cannot replace the release APK.
