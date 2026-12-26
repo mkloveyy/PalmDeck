@@ -1,0 +1,34 @@
+README.md
+  s_de6c90f1991906::t_de4a6dfe78cc46 64,68-71,124
+mac/App.swift
+  s_de6c90f1991906::t_83983ebeb6e0cd 69-72,74-75,81-82,346-349,355-359
+  s_de6c90f1991906::t_fc25d57388310a 22,24,27,56,67-68,73,76-80,83-86,140,351
+  s_de6c90f1991906::t_da80bdf4e75eb7 61,180,350
+tests/integration/main.swift
+  s_de6c90f1991906::t_de4a6dfe78cc46 90-95
+mac/Info.plist
+  s_de6c90f1991906::t_83983ebeb6e0cd 9-10
+tests/KeepAwakeTest.swift
+  s_de6c90f1991906::t_da80bdf4e75eb7 66-70,139-141,143
+  s_de6c90f1991906::t_825b8c0d86ac5d 11-14,19,26,72-73,77-78,113,123,125-138,142,144-158,176
+mac/Server.swift
+  s_de6c90f1991906::t_fc25d57388310a 24-26,167,195,512
+README.en.md
+  s_de6c90f1991906::t_de4a6dfe78cc46 11-15,106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "582cbf8d50bb5bcb7a86e0220ae7a36faca1ed01",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
