@@ -1,0 +1,26 @@
+name: "安装与权限 / Installation & permissions"
+description: "安装、升级、打开应用或授权失败。 / Trouble installing, updating, opening the app or granting permissions."
+title: "[Install] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **公开反馈。** 请勿在此报告安全漏洞。请隐去 IP、配对码、密码、密钥及截图中的个人信息。
+        **Public issue.** Do not report vulnerabilities here. Redact IPs, pairing codes, passwords, keys and private details in screenshots.
+
+        v0.3.1 包含 Mac 0.3.1 和 Android 0.3.0，版本号不同是正常的。
+        The v0.3.1 release pairs Mac 0.3.1 with Android 0.3.0.
+  - type: input
+    id: environment
+    attributes:
+      label: "出问题的设备、系统和 PalmDeck 版本 / Affected device, OS and PalmDeck version"
+      placeholder: "MacBook Air M2 · macOS 15 · PalmDeck 0.3.1"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: "哪一步遇到了什么问题？ / Which step failed and what happened?"
+      placeholder: "例如，已开启录屏权限，重开应用后仍提示未授权。 / Screen recording is enabled, but the app still asks after relaunch."
+    validations:
+      required: true
