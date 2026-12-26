@@ -1,10 +1,22 @@
 # PalmDeck
 
-用 Android 手机通过 Tailscale 操作 Mac。横屏时整块屏幕都是触控板，竖屏时上半部显示桌面，下半部留给手指。也可以只用触控板，把视线留在 Mac 上。
+[English](README.en.md) · [安装](#安装) · [手势](#手势和画面) · [对比 40 个备选方案](COMPARISON.md) · [常见问题](#常见问题)
 
-<p align="center"><img src="assets/android.png" width="650" alt="Android 端首次设置，分别填写 Mac 和手机的 Tailscale IPv4"></p>
+**用 Android 手机通过 Tailscale 操作 Mac。** 竖屏时在上面看桌面，拇指在下面滑动，点小按钮时手指不会挡住它。横过手机，整块屏幕都能当触控板。坐回 Mac 前，还可以关掉画面继续操作。
 
-**[下载 0.3.1](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.3.1)**　·　[Mac 通用 ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.1-macOS-universal.zip)　·　[Android 0.3.0 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.0.apk)　·　[SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/SHA256SUMS)
+**[Mac 通用版 0.3.1](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.1-macOS-universal.zip) · [Android 0.3.0 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/PalmDeck-0.3.0.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.3.1) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.3.1/SHA256SUMS)
+
+![竖屏滑动指针、放大窗口并勾选清单，横屏切换纯触控板](assets/demo.gif)
+
+*使用发布版 Android 界面和模拟桌面演示操作。动画节奏不代表网络延迟。*
+
+## 上手试试
+
+1. **滑动再轻点。** 像用笔记本触控板一样，先把指针移到目标上，再在触控板上轻点。
+2. **放大再打字。** 选中窗口，点「放大窗口」。点进文本框，用手机输入法打中文。输入法没弹出时，点右上角的键盘图标。
+3. **只用触控板。** 点键盘旁的模式按钮，停止传输画面。再点一次就能看到桌面。
+
+## 安装
 
 | 平台 | 安装要求 | 已验证范围 |
 | --- | --- | --- |
@@ -13,13 +25,13 @@
 
 最低版本是安装要求，未逐一测试所有系统和机型。两台设备都需运行 [Tailscale](https://tailscale.com/download)。无需部署 PalmDeck 服务器，也无需打开 macOS 的「屏幕共享」。
 
-## 安装
-
 两种芯片都下载 `PalmDeck-0.3.1-macOS-universal.zip`，macOS 会自动选择对应的原生代码。手机继续使用 `PalmDeck-0.3.0.apk`，已安装 0.3.0 的手机无需更新。同一台 Mac 上覆盖升级可沿用已保存的配对，换到另一台 Mac 需要重新配对。
 
 1. 在 Mac 解压 ZIP，将 `PalmDeck.app` 放到个人「应用程序」目录（`~/Applications`）再打开。升级时先退出旧版，再替换同一位置的应用。
 2. 把 APK 传到手机，例如通过 [Taildrop](https://tailscale.com/docs/features/taildrop)。在文件管理中打开 APK。升级时直接覆盖安装，保留应用数据。
 3. 在 Tailscale 里分别查看 Mac 和手机的 [IPv4 地址](https://tailscale.com/docs/concepts/tailscale-ip-addresses)。两端都填同一对地址，分清哪一个属于 Mac。应用尝试自动填写本机地址，请按 Tailscale 的显示核对。
+
+<p align="center"><img src="assets/android.png" width="650" alt="手机端首次设置，分别填写 Mac 和手机的 Tailscale IPv4"></p>
 
 本地签名的 Mac 构建没有经过 Apple 公证，从网络下载时 macOS 可能阻止打开。请核对来源和校验值，或自行从源码构建。参阅 [Apple 关于安全打开应用的说明](https://support.apple.com/zh-cn/102445)。
 
@@ -46,6 +58,30 @@
 | 调整画质 | 默认高清，最长边 2560 像素，最高 15 帧/秒。点「高清」切到流畅，最长边 1600 像素，最高 20 帧/秒 |
 
 画面由 ScreenCaptureKit 采集并编码为 JPEG，不采集音频。实际帧率受网络和桌面内容影响。手机按返回键或转到后台会断开本次连接。
+
+## 怎么选远控工具
+
+| 你的使用场景 | 可以先试 |
+| --- | --- |
+| 安卓手机连自己的 Mac，竖屏时看着上方的指针单手操作 | PalmDeck |
+| 单独看一个窗口，或让平板成为第二块 Mac 显示器 | [MeowDisplay](https://github.com/raiseCatError/meowdisplay) |
+| Mac 只开启系统自带的屏幕共享 | [DualMac](https://play.google.com/store/apps/details?id=com.mariuslabs.dualmac) 或 [bVNC](https://play.google.com/store/apps/details?id=com.iiordanov.freebVNC) |
+| 手机只想用浏览器 | [CmdPalm](https://github.com/rahatsagor/CmdPalm) |
+| 还需要远控 Windows 或 Linux | [RustDesk](https://tailscale.com/docs/solutions/access-remote-desktops-with-rustdesk?tab=android) |
+
+PalmDeck 和 MeowDisplay 都能通过 Tailscale 连接，也都可以关掉画面继续用触控板。两者的窗口放大、输入和重连方式有区别。[查看逐项对照及 40 个备选方案](COMPARISON.md)
+
+## 常见问题
+
+**出门后还要看 Mac 上的配对码吗？** 首次配对时勾选记住手机，之后保持 Mac 端共享开启，两端 Tailscale 在线，点「连接 Mac」即可。切到后台会断开，回来后再点一次。
+
+**手机连不上，先查哪里？** 看 Mac 是否醒着、PalmDeck 是否已开启连接，再核对两端填写的设备地址。如果只有切到移动网络后才失败，检查手机上的 Tailscale 是否仍然在线，以及[设备间访问规则](https://tailscale.com/docs/features/access-control/acls)。
+
+**点了输入框没弹键盘？** 先确认指针停在输入框里，再轻点。对密码框或无法识别的编辑器，点键盘图标手动输入。
+
+**能只传一个窗口吗？** 这个版本会传输整个主屏幕。「放大窗口」只改变手机上看到的范围。需要隐藏其他内容时，请先在 Mac 上关闭或移走敏感窗口。
+
+遇到问题，可以[按安装、输入或连接问题反馈](https://github.com/mkloveyy/PalmDeck/issues/new/choose)。请隐去地址、配对码、密钥和私人画面。发现安全漏洞请[私下报告](https://github.com/mkloveyy/PalmDeck/security/advisories/new)。如果 PalmDeck 对你有用，欢迎点 Star 收藏。
 
 ## 暂停、撤销和安全边界
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "私下报告安全漏洞 / Report a vulnerability privately"
+    url: https://github.com/mkloveyy/PalmDeck/security/advisories/new
+    about: "请不要在公开 Issue 中披露漏洞。 / Share security details only with the maintainers."
