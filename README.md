@@ -4,7 +4,7 @@
 
 **用 Android 手机通过 Tailscale 操作 Mac。** 竖屏时在上面看桌面，拇指在下面滑动，点小按钮时手指不会挡住它。横过手机，整块屏幕都能当触控板。坐回 Mac 前，还可以关掉画面继续操作。
 
-**[Mac 通用版 0.4.0](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0-macOS-universal.zip) · [Android 0.4.0 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.0) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/SHA256SUMS)
+**[Mac 通用版 0.4.1](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/PalmDeck-0.4.1-macOS-universal.zip) · [Android 0.4.0 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/PalmDeck-0.4.0.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.1) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/SHA256SUMS)
 
 ![竖屏滑动指针、放大窗口并勾选清单，横屏切换纯触控板](assets/demo.gif)
 
@@ -25,9 +25,9 @@
 
 最低版本是安装要求，未逐一测试所有系统和机型。两台设备都需运行 [Tailscale](https://tailscale.com/download)。无需部署 PalmDeck 服务器，也无需打开 macOS 的「屏幕共享」。
 
-**从 0.3 升级，建议先更新手机。** 直接覆盖安装 `PalmDeck-0.4.0.apk`，不要卸载或清除数据。手机可先连旧 Mac，使用前台断网重连和画中画。旧手机仍能连接新版 Mac 的普通共享模式。选窗口和副屏、系统声音、组合键、光标跟随及 Mac 端的仅键鼠模式需要两端都升级到 0.4.0。保留同一台设备上的原签名、地址和应用数据即可沿用配对。
+**从 0.3 升级，建议先更新手机。** 直接覆盖安装 `PalmDeck-0.4.0.apk`，不要卸载或清除数据。手机可先连旧 Mac，使用前台断网重连和画中画。旧手机仍能连接新版 Mac 的普通共享模式。选窗口和副屏、系统声音、组合键、光标跟随及 Mac 端的仅键鼠模式需要两端均为 0.4.0 或更高版本。保留同一台设备上的原签名、地址和应用数据即可沿用配对。
 
-Intel 和 Apple 芯片都下载 `PalmDeck-0.4.0-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
+Intel 和 Apple 芯片都下载 `PalmDeck-0.4.1-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
 
 1. 在 Mac 解压 ZIP，将 `PalmDeck.app` 放到个人「应用程序」目录（`~/Applications`）再打开。升级时先退出旧版，再替换同一位置的应用。
 2. 把 APK 传到手机，例如通过 [Taildrop](https://tailscale.com/docs/features/taildrop)。在文件管理中打开 APK。升级时直接覆盖安装，保留应用数据。
