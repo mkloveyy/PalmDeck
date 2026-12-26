@@ -5,6 +5,7 @@ import android.os.SystemClock;
 import android.text.*;
 import android.view.*;
 import android.view.inputmethod.*;
+import android.widget.Toast;
 
 final class Pad extends View implements Gesture.Sink {
     private final MainActivity host;
@@ -17,7 +18,17 @@ final class Pad extends View implements Gesture.Sink {
     private final float[] px = new float[32], py = new float[32];
     private Bitmap frame;
     private float x, y, height = 900;
-    private int buttons, fingers, edge, tool;
+    private int buttons, fingers, leftEdge, edge, tool, modifiers;
+    private boolean pip, keyboard, extended, inputOnly;
+    private float caretX = -1, caretY;
+    private ViewState beforeTyping;
+    private String metrics = "";
+    private static final String[] SHORTCUTS = {"Cmd","Opt","Ctrl","Shift","Esc","Tab","←","↑","↓","→"};
+    private static final int[] KEYS = {53,48,123,126,125,124};
+    private static final int[] ANSI = {
+        0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,
+        29,18,19,20,21,23,22,26,28,25,49
+    };
     private void resumeAutoRotation() {
         if (tool == 4) {
             tool = -1;
@@ -40,15 +51,116 @@ final class Pad extends View implements Gesture.Sink {
         this.y = y;
         dp = getResources().getDisplayMetrics().density;
         setFocusableInTouchMode(true);
-        setContentDescription("Mac 触控板，双指捏合缩放，右上角放大窗口、打开键盘或切换画面");
+        setContentDescription("Mac 触控板，双指捏合缩放，上方可打开更多工具、放大窗口、打开键盘或切换画面");
         start = SystemClock.uptimeMillis();
     }
     boolean pure() { return pure; }
-    void safeEdge(int right) { edge = right; invalidate(); }
+    void safeEdges(int left, int right) { leftEdge = left; edge = right; invalidate(); }
+    void stats(String value) { metrics = value; invalidate(); }
+    void extended(boolean enabled) { extended = enabled; modifiers = 0; invalidate(); }
+    void inputOnly(boolean only) {
+        inputOnly = only;
+        if (only) {
+            cancel();
+            pure = true;
+            frame = null;
+        }
+        invalidate();
+    }
+    void inPip(boolean enabled) {
+        cancel();
+        pip = enabled;
+        if (enabled) keyboardVisible(false);
+    }
+    void sourceChanged(float x, float y) {
+        cancel();
+        frame = null;
+        this.x = x;
+        this.y = y;
+        setZoom(1);
+        centerX = centerY = .5f;
+        beforeTyping = null;
+        caretX = -1;
+    }
+
+    // 只记住本地阅读位置，重连不重放输入，也不沿用旧来源的鼠标坐标。
+    static final class ViewState {
+        final float zoom, centerX, centerY;
+        final boolean pure;
+        ViewState(Pad pad) {
+            zoom = pad.zoom;
+            centerX = pad.centerX;
+            centerY = pad.centerY;
+            pure = pad.pure;
+        }
+    }
+    ViewState saveView() { return beforeTyping != null ? beforeTyping : new ViewState(this); }
+    void restoreView(ViewState saved) {
+        if (saved == null) return;
+        restorePosition(saved);
+        if (!inputOnly && pure != saved.pure) {
+            pure = saved.pure;
+            frame = null;
+            link.video(!pure);
+        }
+    }
+    private void restorePosition(ViewState saved) {
+        setZoom(saved.zoom);
+        centerX = saved.centerX;
+        centerY = saved.centerY;
+        invalidate();
+    }
+    void keyboardVisible(boolean visible) {
+        visible &= !pip;
+        if (keyboard == visible) return;
+        keyboard = visible;
+        if (keyboard) followCaret();
+        else {
+            modifiers = 0;
+            caretX = -1;
+            if (beforeTyping != null) restorePosition(beforeTyping);
+            beforeTyping = null;
+        }
+        invalidate();
+    }
+    void caret(float x, float y) {
+        // 连续收到同一插入点时，保留用户手动平移或捏合后的画面。
+        if (fingers != 0 || (beforeTyping != null && caretX == x && caretY == y)) return;
+        caretX = x >= 0 && x <= 1 && y >= 0 && y <= 1 ? x : -1;
+        caretY = y;
+        followCaret();
+    }
+    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) {
+        // IME 的可见状态可能先于窗口尺寸变化到达。
+        if (keyboard && beforeTyping != null && caretX >= 0) {
+            restorePosition(beforeTyping);
+            beforeTyping = null;
+        }
+        followCaret();
+    }
+    private void followCaret() {
+        if (!keyboard || pure || frame == null || caretX < 0 || getWidth() == 0 || getHeight() == 0 || pinching) return;
+        if (beforeTyping == null) {
+            beforeTyping = new ViewState(this);
+            // 横屏键盘只留下很窄的预览区，优先让文字填满手机宽度。
+            setZoom(Math.max(Math.max(2,zoom),getWidth()/(fitScale()*frame.getWidth())));
+            centerX = caretX;
+            centerY = caretY;
+        } else {
+            // 在可读区内逐字输入不移动画面，越过边缘时才跟随。
+            layoutScreen();
+            float mx = getWidth()*.25f/screen.width(), my = previewHeight()*.2f/screen.height();
+            centerX = clamp(centerX,caretX-mx,caretX+mx);
+            centerY = clamp(centerY,caretY-my,caretY+my);
+        }
+        invalidate();
+    }
     void frame(Bitmap bitmap) {
         if (pure) return;
+        boolean first = frame == null;
         frame = bitmap;
         height = 1440f * bitmap.getHeight() / bitmap.getWidth();
+        if (first) followCaret();
         invalidate();
     }
 
@@ -64,11 +176,18 @@ final class Pad extends View implements Gesture.Sink {
         p.setColor(0xff071319); p.setStrokeWidth(2.6f); c.drawPath(cursor,p);
         p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); c.drawPath(cursor,p);
     }
-    private float toolbarX() { return getWidth()-edge-108*dp; }
+    private float availableWidth() { return Math.max(1,getWidth()-leftEdge-edge); }
+    private float toolbarScale() { return Math.min(dp,availableWidth()/(114-moreLeft())); }
+    private float toolbarX() { return getWidth()-edge-108*toolbarScale(); }
     private float rotationLeft() { return !pure && frame != null ? -158 : -52; }
     private boolean showQuality() { return canSetQuality && !pure && frame != null; }
-    private float previewTop() { return host.isPortrait() && getHeight() > 164*dp ? 58*dp : 0; }
-    private float previewHeight() { return getHeight()-previewTop(); }
+    private float moreLeft() { return rotationLeft()-(showQuality() ? 104 : 52); }
+    private boolean toolbarShown() { return !pip && (!keyboard || getHeight() > 164*dp); }
+    private float previewTop() { return toolbarShown() && (host.isPortrait() || keyboard) && getHeight() > 164*dp ? 58*dp : 0; }
+    private float keyBarHeight() { return keyboard && extended ? Math.min(46*dp,getHeight()*.4f) : 0; }
+    private float statsHeight() { return !pip && !keyboard && !metrics.isEmpty() ? 24*dp : 0; }
+    private float previewBottom() { return getHeight()-keyBarHeight()-statsHeight(); }
+    private float previewHeight() { return Math.max(1,previewBottom()-previewTop()); }
     void quality(boolean high) {
         canSetQuality = true;
         hd = high;
@@ -82,13 +201,13 @@ final class Pad extends View implements Gesture.Sink {
         return Math.min((float)getWidth()/frame.getWidth(), previewHeight()/frame.getHeight());
     }
     private void layoutScreen() {
-        float scale = fitScale()*zoom;
+        float scale = fitScale()*(pip ? 1 : zoom);
         float w = frame.getWidth()*scale, h = frame.getHeight()*scale;
         float mx = Math.min(.5f,getWidth()/(2*w)), my = Math.min(.5f,previewHeight()/(2*h));
         // 屏幕旋转时只限制当前要绘制的范围，保留上一次缩放的中心。
         float l = getWidth()/2f-clamp(centerX,mx,1-mx)*w;
         float t = previewTop() + previewHeight()/2f - clamp(centerY,my,1-my)*h;
-        if (host.isPortrait() && h < previewHeight()) t = previewTop();
+        if (!pip && host.isPortrait() && h < previewHeight()) t = previewTop();
         screen.set(l,t,l+w,t+h);
     }
     private void setZoom(float value) {
@@ -143,18 +262,19 @@ final class Pad extends View implements Gesture.Sink {
     }
 
     @Override protected void onDraw(Canvas c) {
-        float w = getWidth(), h = getHeight();
+        float w = getWidth(), h = previewBottom();
         if (w < 1 || h < 1) return;
         long now = SystemClock.uptimeMillis();
         c.drawColor(pure || host.isPortrait() ? 0xff0c1c21 : 0xff030607);
         paint.setStyle(Paint.Style.FILL);
         if (!pure && frame != null) {
             layoutScreen();
-            if (host.isPortrait() && screen.bottom < h) drawTouchArea(c,screen.bottom,w,h,false);
+            if (!pip && host.isPortrait() && screen.bottom < h) drawTouchArea(c,screen.bottom,w,h,false);
             c.save();
             c.clipRect(0,previewTop(),w,h);
             paint.setColor(Color.WHITE);
             c.drawBitmap(frame,null,screen,paint);
+            if (pip) { c.restore(); return; }
             c.save();
             c.translate(screen.left+screen.width()*x,screen.top+screen.height()*y);
             c.scale(dp*.86f,dp*.86f);
@@ -172,6 +292,18 @@ final class Pad extends View implements Gesture.Sink {
             paint.setTextAlign(Paint.Align.CENTER); paint.setTextSize(14*dp); paint.setColor(0xffa6c6c5);
             c.drawText("正在获取 Mac 画面…",w/2,h/2,paint);
         }
+        if (pip) return;
+        if (keyBarHeight() > 0) drawShortcuts(c);
+        if (statsHeight() > 0) {
+            paint.setColor(0xff0d2629);
+            c.drawRect(0,h,w,getHeight(),paint);
+            paint.setColor(MINT);
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextSize(12*dp);
+            float width = paint.measureText(metrics);
+            if (width > availableWidth()-12*dp) paint.setTextSize(Math.max(1,12*dp*(availableWidth()-12*dp)/width));
+            c.drawText(metrics,leftEdge+availableWidth()/2,h+16*dp,paint);
+        }
         for (int i=0; i<32; i++) if ((fingers & 1<<i) != 0) {
             paint.setColor(pure ? 0x4478f4ce : 0x2278f4ce);
             c.drawCircle(px[i],py[i],20*dp,paint);
@@ -180,9 +312,14 @@ final class Pad extends View implements Gesture.Sink {
             c.drawCircle(px[i],py[i],20*dp,paint);
             paint.setStyle(Paint.Style.FILL);
         }
+        if (!toolbarShown()) return;
         c.save();
-        c.translate(toolbarX(), 8*dp);
-        c.scale(dp,dp);
+        float scale = toolbarScale();
+        c.translate(toolbarX(), 8*scale);
+        c.scale(scale,scale);
+        toolbarLabel(c,moreLeft(),46,"",false);
+        paint.setColor(MINT);
+        for (int i=-1; i<=1; i++) c.drawCircle(moreLeft()+23+7*i,21,2.1f,paint);
         float rotateX = rotationLeft();
         toolbarLabel(c,rotateX,46,host.isPortrait() ? "横屏" : "竖屏",false);
         if (showQuality()) toolbarLabel(c,rotateX-52,46,hd ? "高清" : "流畅",hd);
@@ -203,7 +340,7 @@ final class Pad extends View implements Gesture.Sink {
         paint.setStyle(Paint.Style.FILL);
         for (int row=0;row<2;row++) for (int k=0;k<5;k++) c.drawCircle(17.5f+k*3.5f,17.5f+3.4f*row,.85f,paint);
         c.drawLine(20,24.5f,29,24.5f,paint);
-        paint.setStyle(Paint.Style.STROKE); paint.setColor(MINT);
+        paint.setStyle(Paint.Style.STROKE); paint.setColor(inputOnly ? 0xff8ba2a1 : MINT);
         c.drawRoundRect(63,13,84,pure ? 26 : 29,2,2,paint);
         if (pure) {
             c.drawLine(73.5f,26,73.5f,30,paint); c.drawLine(68,30,79,30,paint);
@@ -211,10 +348,10 @@ final class Pad extends View implements Gesture.Sink {
             c.drawLine(63,23,84,23,paint); c.drawLine(73.5f,23,73.5f,29,paint);
         }
         c.restore();
-        if (now-start < 3600 && h > 100*dp) {
+        if (!keyboard && now-start < 3600 && h > 100*dp) {
             paint.setStyle(Paint.Style.FILL); paint.setColor(0xe01a3033);
             paint.setTextSize(12*dp); paint.setTextAlign(Paint.Align.CENTER);
-            String hint = pure ? "已暂停画面传输  ·  右上角恢复桌面" : "双指捏合缩放  ·  同向滚动  ·  返回键断开";
+            String hint = inputOnly ? "Mac 仅允许键鼠操作" : pure ? "已暂停画面传输  ·  右上角恢复桌面" : "双指捏合缩放  ·  同向滚动  ·  返回键断开";
             float half = paint.measureText(hint)/2 + 14*dp;
             c.drawRoundRect(w/2-half,h-47*dp,w/2+half,h-14*dp,18*dp,18*dp,paint);
             paint.setColor(0xffe4f9f7); c.drawText(hint,w/2,h-26*dp,paint);
@@ -231,7 +368,26 @@ final class Pad extends View implements Gesture.Sink {
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setColor(0xff729896);
         paint.setTextSize(14*dp);
-        c.drawText(onlyPad ? "纯触控板" : "触控板",w/2,(top+bottom)/2+4*dp,paint);
+        c.drawText(inputOnly ? "纯触控板 · 仅键鼠" : onlyPad ? "纯触控板" : "触控板",w/2,(top+bottom)/2+4*dp,paint);
+    }
+
+    private float keyWidth() { return Math.min(64*dp,availableWidth()/SHORTCUTS.length); }
+    private float keyStart() { return leftEdge+(availableWidth()-keyWidth()*SHORTCUTS.length)/2; }
+    private void drawShortcuts(Canvas c) {
+        float w = keyWidth(), h = keyBarHeight(), top = getHeight()-h;
+        paint.setColor(0xff0d2024);
+        c.drawRect(0,top,getWidth(),getHeight(),paint);
+        paint.setTextAlign(Paint.Align.CENTER);
+        for (int i=0; i<SHORTCUTS.length; i++) {
+            float l = keyStart()+i*w;
+            boolean selected = i<4 && (modifiers & 1<<i) != 0;
+            paint.setColor(selected ? MINT : 0xff1e383d);
+            c.drawRoundRect(l+1.5f*dp,top+4*dp,l+w-1.5f*dp,getHeight()-4*dp,8*dp,8*dp,paint);
+            paint.setColor(selected ? 0xff0c2927 : i<4 ? MINT : Color.WHITE);
+            float size = i<6 ? Math.min(13*dp,w*.34f) : Math.min(19*dp,w*.55f);
+            paint.setTextSize(Math.min(size,h*.5f));
+            c.drawText(SHORTCUTS[i],l+w/2,top+(h-paint.ascent()-paint.descent())/2,paint);
+        }
     }
 
     private void toolbarLabel(Canvas c,float start,float width,String text,boolean selected) {
@@ -245,9 +401,15 @@ final class Pad extends View implements Gesture.Sink {
     }
 
     private int hit(float x, float y) {
-        float dx = (x - toolbarX())/dp;
-        if (y > 54*dp) return 0;
+        if (y >= previewBottom()) {
+            if (keyBarHeight() == 0 || x < keyStart()) return -1;
+            int index = (int)((x-keyStart())/keyWidth());
+            return index < SHORTCUTS.length ? 10+index : -1;
+        }
+        if (!toolbarShown() || y > 54*toolbarScale()) return 0;
+        float dx = (x - toolbarX())/toolbarScale();
         float rotate = rotationLeft();
+        if (dx >= moreLeft() && dx <= moreLeft()+46) return 6;
         if (dx >= rotate && dx <= rotate+46) return 4;
         if (showQuality() && dx >= rotate-52 && dx <= rotate-6) return 5;
         if (!pure && frame != null && dx >= -106 && dx <= -6) return 3;
@@ -256,12 +418,13 @@ final class Pad extends View implements Gesture.Sink {
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
+        if (pip) return true;
         int action = e.getActionMasked(), i = e.getActionIndex(), id = e.getPointerId(i);
         float a = e.getX(i), b = e.getY(i);
         long t = e.getEventTime();
         if (action == MotionEvent.ACTION_CANCEL) { cancel(); return true; }
         if (action == MotionEvent.ACTION_DOWN) {
-            cancel();
+            cancelGesture();
             tool = hit(a,b);
             if (tool == 4) postDelayed(autoRotate,ViewConfiguration.getLongPressTimeout());
         }
@@ -274,9 +437,15 @@ final class Pad extends View implements Gesture.Sink {
                 removeCallbacks(autoRotate);
                 int button = tool;
                 tool = 0;
-                if (button == hit(a,b)) {
+                if (button > 0 && button == hit(a,b)) {
                     haptic();
-                    if (button == 4) host.rotate(false);
+                    if (button >= 14) key(KEYS[button-14]);
+                    else if (button >= 10) {
+                        modifiers ^= 1 << (button-10);
+                        invalidate();
+                    }
+                    else if (button == 6) host.showTools();
+                    else if (button == 4) host.rotate(false);
                     else if (button == 5) link.quality(!hd);
                     else if (button == 3) {
                         if (zoom > 1) {
@@ -286,9 +455,11 @@ final class Pad extends View implements Gesture.Sink {
                         } else if (canFocusWindow) link.requestWindow();
                         else focusWindow(0,0,0,0);
                     } else if (button == 1) host.toggleKeyboard();
+                    else if (inputOnly) Toast.makeText(host,"Mac 仅允许键鼠操作，请在 Mac 上开启画面共享",Toast.LENGTH_SHORT).show();
                     else {
                         host.hideKeyboard();
                         pure = !pure;
+                        keyboardVisible(false);
                         frame = null;
                         link.video(!pure);
                         start = t;
@@ -298,6 +469,7 @@ final class Pad extends View implements Gesture.Sink {
             }
             return true;
         }
+        if (frame == null && !pure) return true;
         if (e.getPointerCount()==2 &&
                 (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_UP)) {
             gesture.pair(e.getPointerId(0), e.getX(0)/dp, e.getY(0)/dp, e.getX(1)/dp, e.getY(1)/dp);
@@ -325,6 +497,10 @@ final class Pad extends View implements Gesture.Sink {
     }
 
     void cancel() {
+        modifiers = 0;
+        cancelGesture();
+    }
+    private void cancelGesture() {
         removeCallbacks(hold);
         removeCallbacks(autoRotate);
         gesture.cancel();
@@ -347,7 +523,7 @@ final class Pad extends View implements Gesture.Sink {
         if (mask != 0 && !pure && zoom > 1 && frame != null) {
             layoutScreen();
             float tx = screen.left+screen.width()*x, ty = screen.top+screen.height()*y;
-            if (tx < 0 || ty < previewTop() || tx > getWidth() || ty > getHeight()) {
+            if (tx < 0 || ty < previewTop() || tx > getWidth() || ty > previewBottom()) {
                 // 不盲点屏幕外的内容。首次轻点只找回指针。
                 revealing = true;
                 followPointer();
@@ -363,8 +539,32 @@ final class Pad extends View implements Gesture.Sink {
     @Override public void haptic() { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); }
     @Override public void scroll(int dx, int dy) { link.scroll(dx,dy); }
 
-    @Override public boolean onCheckIsTextEditor() { return true; }
+    private void key(int code) {
+        if (pip) return;
+        if (modifiers == 0) link.key(code);
+        else {
+            link.shortcut(code,modifiers);
+            modifiers = 0;
+            invalidate();
+        }
+    }
+    private void type(String text) {
+        if (pip || text.isEmpty()) return;
+        if (modifiers != 0) {
+            int index = text.length() == 1 ? "abcdefghijklmnopqrstuvwxyz0123456789 ".indexOf(Character.toLowerCase(text.charAt(0))) : -1;
+            if (index >= 0) {
+                key(ANSI[index]);
+                return;
+            }
+            // 不把拼音、候选词或整段粘贴拆成多次组合键。
+            modifiers = 0;
+            invalidate();
+        }
+        link.text(text);
+    }
+    @Override public boolean onCheckIsTextEditor() { return !pip; }
     @Override public InputConnection onCreateInputConnection(EditorInfo info) {
+        if (pip) return null;
         info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN
                 | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_SEND;
@@ -372,41 +572,44 @@ final class Pad extends View implements Gesture.Sink {
         return new BaseInputConnection(this,true) {
             // 拼音候选阶段仅更新本地 composing 区，选定后才发往 Mac。
             @Override public boolean commitText(CharSequence text, int pos) {
+                String committed = text.toString();
+                BaseInputConnection.removeComposingSpans(getEditable());
                 getEditable().clear();
-                if (text.length()>0) link.text(text.toString());
+                type(committed);
                 return true;
             }
             @Override public boolean finishComposingText() {
                 Editable edit = getEditable();
-                if (edit.length() > 0 && getComposingSpanStart(edit) >= 0) link.text(edit.toString());
+                if (getComposingSpanStart(edit) >= 0) type(edit.toString());
                 edit.clear();
                 return super.finishComposingText();
             }
             @Override public boolean deleteSurroundingText(int before, int after) {
                 if (getEditable().length() > 0) return super.deleteSurroundingText(before,after);
-                for (int i=0; i<Math.min(before,32); i++) link.key(51);
+                for (int i=0; i<Math.min(before,32); i++) key(51);
                 return true;
             }
             @Override public boolean deleteSurroundingTextInCodePoints(int before,int after) {
                 return deleteSurroundingText(before,after);
             }
-            @Override public boolean performEditorAction(int action) { link.key(36); return true; }
+            @Override public boolean performEditorAction(int action) { key(36); return true; }
         };
     }
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (pip) return super.onKeyDown(keyCode,event);
         switch (keyCode) {
-            case KeyEvent.KEYCODE_DEL: link.key(51); return true;
-            case KeyEvent.KEYCODE_ENTER: link.key(36); return true;
-            case KeyEvent.KEYCODE_TAB: link.key(48); return true;
-            case KeyEvent.KEYCODE_ESCAPE: link.key(53); return true;
-            case KeyEvent.KEYCODE_DPAD_LEFT: link.key(123); return true;
-            case KeyEvent.KEYCODE_DPAD_RIGHT: link.key(124); return true;
-            case KeyEvent.KEYCODE_DPAD_DOWN: link.key(125); return true;
-            case KeyEvent.KEYCODE_DPAD_UP: link.key(126); return true;
+            case KeyEvent.KEYCODE_DEL: key(51); return true;
+            case KeyEvent.KEYCODE_ENTER: key(36); return true;
+            case KeyEvent.KEYCODE_TAB: key(48); return true;
+            case KeyEvent.KEYCODE_ESCAPE: key(53); return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT: key(123); return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: key(124); return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN: key(125); return true;
+            case KeyEvent.KEYCODE_DPAD_UP: key(126); return true;
             default:
                 int unicode = event.getUnicodeChar();
                 if (unicode > 0 && Character.isValidCodePoint(unicode)) {
-                    link.text(new String(Character.toChars(unicode)));
+                    type(new String(Character.toChars(unicode)));
                     return true;
                 }
                 return super.onKeyDown(keyCode,event);
