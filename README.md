@@ -61,9 +61,13 @@ Intel 和 Apple 芯片都下载 `PalmDeck-0.4.0-macOS-universal.zip`。替换 Ma
 
 画面由 ScreenCaptureKit 采集并编码为 JPEG。实际帧率受网络和桌面内容影响。普通切后台会断开，在会话工具中主动进入画中画可继续观看。
 
-## 0.4.0 会话工具
+## 0.4 系列会话工具
 
 连接后点手机顶部的「•••」。选窗口和声音需要先开启画面。
+
+**Mac 0.4.1 沿用 Android 0.4.0。** 选择单个窗口时，如果 Mac 指针原先在窗外，手机指针会从窗口中心开始，双指可直接滚动。要滚动侧栏或其他区域，先单指把指针移到那里。
+
+Mac 0.4.1 会为已配对的手机记住「Mac 唤醒后恢复等待」和系统声音许可。升级后首次需要在 Mac 勾选，之后可随时取消。临时配对码连接不继承这些偏好，更换或撤销配对会清除它们。手机仍需每次手动打开声音，Mac 重启后仍需手动开启共享。
 
 | 想做什么 | 怎么用 |
 | --- | --- |
@@ -117,7 +121,7 @@ PalmDeck 和 MeowDisplay 都能通过 Tailscale 连接，也都可以关掉画�
 ```sh
 ./build.sh --init-key   # 仅首次创建本机 Android 签名并构建
 ./build-mac.sh          # 分别编译 arm64 和 x86_64，合成一个通用应用后签名
-./package.sh            # 检查两种架构，生成 build/release/0.4.0/ 下的安装包和校验文件
+./package.sh            # 检查两种架构，生成 build/release/0.4.1/ 下的安装包和校验文件
 ```
 
 后续用 `./build.sh` 构建 APK。备份 `.tools/signing/`，不要提交或分享。脚本拒绝覆盖已有密钥，并核对签名、包名和版本号。Android 只能用[相同签名](https://developer.android.com/studio/publish/app-signing)直接覆盖旧版。自己的签名无法覆盖其他人签名的 APK。
