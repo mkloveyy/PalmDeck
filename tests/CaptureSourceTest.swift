@@ -24,6 +24,24 @@ enum CaptureSourceTest {
             VideoSource.hitsWindow(5, owner: 100, bounds: window, point: point, rows: rows)
         }
         let target = row(5, 100, window)
+        // 选窗后没有先移动鼠标。真实指针仍在窗外，滚动目标应与手机显示的指针一致。
+        let outside = CGPoint(x: 800, y: 120)
+        precondition(!window.contains(outside))
+        precondition(Desktop.relativeCursor(outside, in: window, window: false) == CGPoint(x: 1, y: 0))
+        let cursor = Desktop.relativeCursor(outside, in: window, window: true)
+        precondition(cursor == CGPoint(x: 0.5, y: 0.5))
+        let center = Desktop.point(x: cursor.x, y: cursor.y, in: window)!
+        precondition(center == CGPoint(x: -200.5, y: 599.5))
+        let wheel = Desktop.scrollEvent(dx: 0, dy: -20, at: center)!
+        precondition(wheel.location == center)
+        precondition(wheel.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == -20)
+        precondition(VideoSource.hitsWindow(5, owner: 100, bounds: window, point: wheel.location, rows: [target]))
+        precondition(!VideoSource.hitsWindow(5, owner: 100, bounds: window, point: wheel.location,
+                                            rows: [row(9, 101, window), target]))
+        let inside = Desktop.relativeCursor(point, in: window, window: true)
+        let moved = window.offsetBy(dx: 12, dy: -47)
+        let mapped = Desktop.point(x: inside.x, y: inside.y, in: moved)!
+        precondition(abs(mapped.x - (point.x + 12)) < 0.001 && abs(mapped.y - (point.y - 47)) < 0.001)
         precondition(hit([target]))
         precondition(!hit([]))
         precondition(!hit([[:], target]))

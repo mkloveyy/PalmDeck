@@ -21,6 +21,9 @@ final class Server {
     private var phoneKey: P256.Signing.PublicKey?
     private var canRegister = false
     var trusted: Bool { phoneKey != nil }
+    // 临时配对码不能继承另一台手机的偏好。重新登记同一公钥也要等免码验证通过。
+    private var temporarySession = false
+    var preferenceDevice: Data? { temporarySession ? nil : phoneKey?.derRepresentation }
     private var lastReceived = Date()
     private var heartbeat: Timer?
     private var frames = 0
@@ -161,6 +164,7 @@ final class Server {
 
     private func accept(pairedByCode: Bool, waitForSource: Bool = false) {
         active = true
+        temporarySession = pairedByCode && trusted
         waitingForSource = waitForSource
         canRegister = pairedByCode
         pin = ""
@@ -188,6 +192,7 @@ final class Server {
             return
         }
         canRegister = false
+        if key.derRepresentation != phoneKey?.derRepresentation { temporarySession = false }
         defaults.set(key.derRepresentation, forKey: trustKey)
         phoneKey = key
         send(Data([7, 1]))
@@ -504,6 +509,7 @@ final class Server {
         frameGate = .open
         sourceLost = false
         canRegister = false
+        temporarySession = false
         video = false
         hd = nil
         lastButton = 0

@@ -1,6 +1,6 @@
 # PalmDeck
 
-[简体中文](README.md) · [Release v0.4.0](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.0) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/SHA256SUMS)
+[简体中文](README.md) · [Release v0.4.1](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.1) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/PalmDeck-0.4.1-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/PalmDeck-0.4.0.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/SHA256SUMS)
 
 Control your Mac from an Android phone over Tailscale. In landscape, the whole screen works as a trackpad. In portrait, you can see the desktop above your fingers. Sitting in front of your Mac? Tap the mode button to turn off the video and use just the trackpad.
 
@@ -8,11 +8,15 @@ Control your Mac from an Android phone over Tailscale. In landscape, the whole s
 
 *The demo and setup screenshots below show PalmDeck 0.3.x. The demo uses a simulated Mac desktop to illustrate gestures. Its timing does not measure network latency.*
 
-## Upgrading from 0.3.x
+## Upgrading
+
+**Mac 0.4.1 works with Android 0.4.0.** If the Mac pointer is outside a newly selected window, the phone starts its pointer in the center so you can scroll immediately. Move it to a sidebar or another scrollable area to scroll there.
+
+Mac 0.4.1 remembers wake recovery and system audio permission for the paired phone. Select the options once on the Mac after upgrading. Temporary code connections do not inherit them. Replacing or revoking the pairing clears them. Start audio manually on the phone each session and start sharing manually after restarting the Mac.
 
 **Install the new APK over the existing app. Do not uninstall PalmDeck or clear its data.** The 0.4.0 APK uses the same signing key as the 0.3.0 release. On the Mac, quit PalmDeck, replace the app in the same location, then reopen it and start sharing. A remembered phone can reconnect to the same Mac without a new pairing code.
 
-You can upgrade in either order. Android 0.3.0 still works with Mac 0.4.0 in normal screen sharing mode. Android 0.4.0 can reconnect automatically and use picture-in-picture with Mac 0.3.1. Update **both devices** for window and display selection, system audio, the shortcut bar, text cursor tracking and the Mac's input-only mode.
+You can upgrade in either order. Android 0.3.0 still works with Mac 0.4.x in normal screen sharing mode. Android 0.4.0 can reconnect automatically and use picture-in-picture with Mac 0.3.1. Update **both devices** for window and display selection, system audio, the shortcut bar, text cursor tracking and the Mac's input-only mode.
 
 ## Try these gestures
 
@@ -99,7 +103,7 @@ On a Mac, install Xcode Command Line Tools, JDK 21 and Gradle (tested with 9.2.1
 ./build.sh --init-key  # First build only. Use ./build.sh for subsequent builds.
 ./build-mac.sh         # Build and sign the universal Mac app.
 ./tests/run.sh         # Download test dependencies on the first run.
-./package.sh           # Write both packages and SHA256SUMS to build/release/0.4.0/.
+./package.sh           # Write both packages and SHA256SUMS to build/release/0.4.1/.
 ```
 
 Back up `.tools/signing/` privately. Android requires [the same signing key](https://developer.android.com/studio/publish/app-signing) for in-place updates. An APK signed with your own key cannot replace the release APK.

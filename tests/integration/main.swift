@@ -87,7 +87,12 @@ FileHandle.standardInput.readabilityHandler = { pipe in
 }
 server.status = { message, pin, active in
     if restarting { return }
-    if active { paired = true; return }
+    if active {
+        if sessions == 1 && server.preferenceDevice == nil { finish("免码连接未识别配对偏好") }
+        if sessions == 6 && server.preferenceDevice != nil { finish("临时配对码连接继承了保存的偏好") }
+        paired = true
+        return
+    }
     guard let pin else { finish(message) }
     if paired {
         paired = false
@@ -107,7 +112,7 @@ server.status = { message, pin, active in
         case 5:
             expected = ["start", "audio on", "audio off", "audio on", "audio off", "stop",
                         "start", "audio on", "audio off", "source 1", "source 2",
-                        "shortcut 8 1", "source 0", "stop"]
+                        "scroll 0 -20", "shortcut 8 1", "source 0", "stop"]
         case 8:
             expected = ["shortcut 8 1"]
         default:

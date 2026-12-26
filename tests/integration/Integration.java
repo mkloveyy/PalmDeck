@@ -132,7 +132,9 @@ public final class Integration implements Link.Listener {
         expect("frame");
         // 即使图片已送达，确认前的键盘输入也不能落在新来源。
         link.key(51);
+        if (kind == 2) link.scroll(0, 8);
         link.confirmSource();
+        if (kind == 2) link.scroll(0, -20);
     }
 
     private void stopMac(boolean forget) throws IOException {

@@ -19,11 +19,12 @@ final class Host: ObservableObject {
     @Published var active = false
     @Published var connected = false
     @Published var trusted = false
+    private var preferenceDevice: Data?
     @Published var inputOnly = false {
-        didSet { if inputOnly { allowSystemSound = false } }
+        didSet { server.allowSystemSound = active && allowSystemSound && !inputOnly }
     }
     @Published var allowSystemSound = false {
-        didSet { server.allowSystemSound = allowSystemSound && !inputOnly }
+        didSet { server.allowSystemSound = active && allowSystemSound && !inputOnly }
     }
     @Published var resumeOnWake = false
     @Published private(set) var pendingWake = false
@@ -52,14 +53,36 @@ final class Host: ObservableObject {
         macIP = defaults.string(forKey: "macIP") ?? (addresses.count == 1 ? addresses.first ?? "" : "")
         phoneIP = defaults.string(forKey: "phoneIP") ?? ""
         trusted = server.trusted
+        loadPreferences()
         server.status = { [weak self] message, code, connected in
             guard let self else { return }
             self.message = message
             self.code = code
+            if self.connected && !connected && !self.canRemember { self.allowSystemSound = false }
             self.connected = connected
             self.updateSharingState()
         }
     }
+
+    private func loadPreferences() {
+        preferenceDevice = server.preferenceDevice
+        let saved = defaults.dictionary(forKey: "phonePreferences")
+        let matches = preferenceDevice != nil && saved?["device"] as? Data == preferenceDevice
+        if !server.trusted || (preferenceDevice != nil && !matches) {
+            defaults.removeObject(forKey: "phonePreferences")
+        }
+        allowSystemSound = matches && saved?["sound"] as? Bool == true
+        resumeOnWake = matches && saved?["wake"] as? Bool == true
+    }
+
+    // 只保存本机手动勾选的偏好，不保存共享、播放或待唤醒状态。
+    func savePreferences() {
+        guard let preferenceDevice else { return }
+        defaults.set(["device": preferenceDevice, "sound": allowSystemSound, "wake": resumeOnWake],
+                     forKey: "phonePreferences")
+    }
+
+    var canRemember: Bool { preferenceDevice != nil }
 
     static func validAddress(_ ip: String) -> Bool {
         guard let bytes = IPv4Address(ip)?.rawValue else { return false }
@@ -114,10 +137,7 @@ final class Host: ObservableObject {
         trusted = server.trusted
         let available = active && trusted
         if available != wasAvailable { keepAwake = available }
-        if !active {
-            allowSystemSound = false
-            resumeOnWake = false
-        }
+        if preferenceDevice != server.preferenceDevice || !active { loadPreferences() }
     }
 
     func refresh() {
@@ -157,7 +177,7 @@ final class Host: ObservableObject {
 
     func willSleep() {
         guard active else { return }
-        let resume = resumeOnWake && trusted && listening
+        let resume = resumeOnWake && canRemember && listening
         wakeKeepAwake = keepAwake
         stop(resume ? "唤醒后将在本机已解锁且网络就绪时恢复等待。" : "Mac 已睡眠，共享已停止。")
         pendingWake = resume
@@ -323,13 +343,20 @@ struct HostView: View {
                 Toggle("等待远程连接时防止 Mac 自动睡眠", isOn: $host.keepAwake)
                     .toggleStyle(.checkbox)
                     .help("每次开启共享时默认勾选，停止共享后失效，不影响锁屏。会增加耗电，建议接电并保持开盖。")
-                Toggle("本次共享在 Mac 唤醒后恢复等待", isOn: $host.resumeOnWake)
-                    .help("唤醒后等待解锁和网络恢复，最多 60 秒。停止共享、切换用户或退出后失效，声音授权不会恢复。")
+                Toggle("Mac 唤醒后恢复等待", isOn: Binding(get: { host.resumeOnWake }, set: {
+                    host.resumeOnWake = $0
+                    host.savePreferences()
+                }))
+                    .disabled(!host.canRemember)
+                    .help("为已配对手机记住此选项。唤醒后等候解锁和网络恢复，最多 60 秒。停止共享或重启后仍需手动开启。")
             }
             if !host.inputOnly && !host.pendingWake {
                 VStack(alignment: .leading, spacing: 4) {
-                    Toggle("允许手机请求共享整台 Mac 的系统声音", isOn: $host.allowSystemSound)
-                    Text("包括其他应用和通知的声音，不采集麦克风。停止共享后关闭。")
+                    Toggle("允许手机请求共享整台 Mac 的系统声音", isOn: Binding(get: { host.allowSystemSound }, set: {
+                        host.allowSystemSound = $0
+                        host.savePreferences()
+                    }))
+                    Text((host.canRemember ? "为此手机记住许可。" : "仅本次共享。") + "含其他应用和通知，不采集麦克风。")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             }

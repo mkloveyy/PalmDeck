@@ -73,6 +73,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func resetSource() {
         source = .main
+        windowCursor = nil
         ignoreUntilRelease = false
         windowOwners.removeAll()
     }
@@ -146,7 +147,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                         return
                     }
                     if let error { self.captureFailed(error.localizedDescription); return }
-                    guard choice.bounds != nil, choice != .main || CGMainDisplayID() == mainID else {
+                    guard let bounds = choice.bounds, choice != .main || CGMainDisplayID() == mainID else {
                         stream.stopCapture(completionHandler: nil)
                         self.captureFailed("该显示器或窗口已不可用，请重新选择")
                         return
@@ -161,7 +162,13 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                     self.frameLock.withLock { self.encoding = (stream, config, hd) }
                     self.ready = true
                     previous?.stopCapture(completionHandler: nil)
-                    if self.choosing != nil { choice.raiseWindow() }
+                    if self.choosing != nil {
+                        choice.raiseWindow()
+                        self.windowCursor = nil
+                        if case .window = choice {
+                            self.windowCursor = Self.relativeCursor(CGEvent(source: nil)?.location, in: bounds, window: true)
+                        }
+                    }
                     self.watchSize()
                     self.refreshIfIdle(stream, filter, config)
                     self.finishChoice(true)
@@ -350,17 +357,25 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var pressedBounds = CGRect.zero
     private var ignoreUntilRelease = false
     private var lastPointer = CGPoint.zero
+    // 滚动包只有位移。单窗口下保留手机显示的相对位置，窗口移动后仍指向同一处。
+    private var windowCursor: CGPoint?
     private var lastClickPoint = CGPoint.zero
     private var lastClickTime: TimeInterval = 0
     private var lastClickButton = 0
     private var clickCount: Int64 = 0
 
-    private func unit(_ value: Double) -> Double { min(1, max(0, value)) }
+    static func relativeCursor(_ point: CGPoint?, in bounds: CGRect, window: Bool) -> CGPoint {
+        guard let point, !window || bounds.contains(point) else { return CGPoint(x: 0.5, y: 0.5) }
+        func unit(_ value: Double) -> Double { min(1, max(0, value)) }
+        return CGPoint(x: unit((point.x - bounds.minX) / max(1, bounds.width - 1)),
+                       y: unit((point.y - bounds.minY) / max(1, bounds.height - 1)))
+    }
 
     func cursor() -> (Double, Double) {
-        guard let screen = source.bounds, let p = CGEvent(source: nil)?.location else { return (0.5, 0.5) }
-        return (unit((p.x - screen.minX) / max(1, screen.width - 1)),
-                unit((p.y - screen.minY) / max(1, screen.height - 1)))
+        if let p = windowCursor { return (p.x, p.y) }
+        guard let screen = source.bounds else { return (0.5, 0.5) }
+        let p = Self.relativeCursor(CGEvent(source: nil)?.location, in: screen, window: false)
+        return (p.x, p.y)
     }
 
     static func point(x: Double, y: Double, in bounds: CGRect) -> CGPoint? {
@@ -385,6 +400,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         lastPointer = point
+        if case .window = source { windowCursor = CGPoint(x: x, y: y) }
         if held != 0 && held != buttons {
             mouseUp(at: point)
             if buttons == 0 { return }
@@ -420,10 +436,22 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func scroll(dx: Int, dy: Int) {
-        guard let screen = inputBounds, let point = CGEvent(source: nil)?.location,
-              source.accepts(point, in: screen) else { return }
-        CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(clamping: dy),
-                wheel2: Int32(clamping: dx), wheel3: 0)?.post(tap: .cghidEventTap)
+        guard let screen = inputBounds else { return }
+        let target: CGPoint?
+        if let p = windowCursor {
+            target = Self.point(x: p.x, y: p.y, in: screen)
+        } else {
+            target = CGEvent(source: nil)?.location
+        }
+        guard let point = target, source.accepts(point, in: screen) else { return }
+        Self.scrollEvent(dx: dx, dy: dy, at: point)?.post(tap: .cghidEventTap)
+    }
+
+    static func scrollEvent(dx: Int, dy: Int, at point: CGPoint) -> CGEvent? {
+        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(clamping: dy),
+                            wheel2: Int32(clamping: dx), wheel3: 0)
+        event?.location = point
+        return event
     }
 
     func text(_ value: String) {

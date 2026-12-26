@@ -8,19 +8,22 @@ func CGPreflightScreenCaptureAccess() -> Bool { captureChecks += 1; return scree
 func AXIsProcessTrusted() -> Bool { controlGranted }
 
 final class Server {
-    var trusted = false
+    var device: Data?
+    var trusted: Bool { device != nil }
+    var temporarySession = false
+    var preferenceDevice: Data? { temporarySession ? nil : device }
     var running = false
     var inputOnly = false
     var allowSystemSound = false
     var status: ((String, String?, Bool) -> Void)?
-    init(defaults: UserDefaults) {}
+    init(defaults: UserDefaults) { device = defaults.data(forKey: "testDevice") }
     func start(local: String? = nil, peer: String? = nil) { running = true }
     func stop(_ message: String = "") {
         running = false
         status?(message, nil, false)
     }
     func forget() {
-        trusted = false
+        device = nil
         stop()
     }
 }
@@ -60,11 +63,19 @@ struct KeepAwakeTest {
         server.status?("等待配对", "12345678", false)
         precondition(host.listening && !host.connected)
         precondition(!host.keepAwake, "未记住设备不应阻止睡眠")
+        server.status?("临时连接", nil, true)
+        host.allowSystemSound = true
+        precondition(server.allowSystemSound)
+        server.status?("等待配对", "12345678", false)
+        precondition(!server.allowSystemSound && !host.allowSystemSound, "临时连接的许可不能留给下一台手机")
         host.resumeOnWake = true
+        host.savePreferences()
+        precondition(defaults.object(forKey: "phonePreferences") == nil)
         host.willSleep()
         precondition(!host.pendingWake && !host.active, "未记住设备时不可自动恢复")
         host.toggle()
-        server.trusted = true
+        server.device = Data([1])
+        defaults.set(server.device, forKey: "testDevice")
         server.status?("首次配对", nil, true)
         precondition(host.keepAwake, "首次记住设备后应默认勾上")
         host.keepAwake = false
@@ -99,6 +110,7 @@ struct KeepAwakeTest {
             host.keepAwake = false
             host.resumeOnWake = true
             host.allowSystemSound = true
+            host.savePreferences()
             host.willSleep()
             precondition(!host.active && host.pendingWake && !server.allowSystemSound)
             host.didWake()
@@ -108,8 +120,42 @@ struct KeepAwakeTest {
         host.resumeIfReady(now: Date(), sessionReady: true, addressReady: false)
         precondition(host.pendingWake && !host.active, "需等待当前会话及隧道就绪")
         host.resumeIfReady(now: Date(), sessionReady: true, addressReady: true)
-        precondition(host.active && host.resumeOnWake && !host.keepAwake && !server.allowSystemSound)
+        precondition(host.active && host.resumeOnWake && !host.keepAwake && server.allowSystemSound)
         host.stop()
+        let relaunched = Host(defaults: defaults)
+        precondition(!relaunched.active && !relaunched.server.allowSystemSound && !relaunched.pendingWake)
+        precondition(relaunched.allowSystemSound && relaunched.resumeOnWake, "同一手机重启后应记住偏好，不自动共享")
+        relaunched.inputOnly = true
+        relaunched.toggle()
+        precondition(!relaunched.server.allowSystemSound, "仅键鼠不启用保存的声音许可")
+        relaunched.stop()
+        relaunched.inputOnly = false
+        relaunched.toggle()
+        precondition(relaunched.server.allowSystemSound)
+        relaunched.server.temporarySession = true
+        relaunched.server.status?("配对码连接", nil, true)
+        precondition(!relaunched.server.allowSystemSound && !relaunched.resumeOnWake && !relaunched.canRemember)
+        relaunched.savePreferences()
+        relaunched.resumeOnWake = true
+        relaunched.willSleep()
+        precondition(!relaunched.pendingWake, "临时配对码连接不能触发自动恢复")
+        relaunched.server.temporarySession = false
+        relaunched.toggle()
+        relaunched.server.status?("等待连接", "12345678", false)
+        precondition(relaunched.server.allowSystemSound && relaunched.resumeOnWake)
+        relaunched.allowSystemSound = false
+        relaunched.resumeOnWake = false
+        relaunched.savePreferences()
+        relaunched.stop()
+        let disabled = Host(defaults: defaults)
+        precondition(!disabled.allowSystemSound && !disabled.resumeOnWake, "手动关闭后保持关闭")
+        relaunched.allowSystemSound = true
+        relaunched.resumeOnWake = true
+        relaunched.savePreferences()
+        defaults.set(Data([2]), forKey: "testDevice")
+        let replaced = Host(defaults: defaults)
+        precondition(!replaced.allowSystemSound && !replaced.resumeOnWake, "新配对不继承旧许可")
+        defaults.set(server.device, forKey: "testDevice")
         suspendSharing()
         host.toggle()
         host.resumeIfReady(now: Date(), sessionReady: true, addressReady: true)
@@ -127,6 +173,7 @@ struct KeepAwakeTest {
         host.forget()
         host.resumeIfReady(now: Date(), sessionReady: true, addressReady: true)
         precondition(!host.trusted && !host.active && !host.pendingWake)
+        precondition(defaults.object(forKey: "phonePreferences") == nil && !host.allowSystemSound && !host.resumeOnWake)
 
         screenGranted = false
         host.refresh()

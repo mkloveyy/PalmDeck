@@ -183,6 +183,14 @@ public class WorkspaceTest {
         assertTrue("旧画面与坏帧都不能确认切换",packets.isEmpty());
         callbacks.frame(jpeg);
         assertArrayEquals(new byte[]{17},packets.removeFirst());
+        // 单窗口首帧确认后不先移动指针。xhdpi 下每步滑动 20px 即 10dp，应滚动 20 个单位。
+        for (int dy : new int[]{-20,20}) {
+            ActivityTest.twoFingers(pad,48,48,dy*4);
+            for (int i=0; i<4; i++) {
+                assertArrayEquals(new byte[]{2,0,0,(byte)(dy>>8),(byte)dy},packets.removeFirst());
+            }
+            assertTrue("双指滚动和抬手不能附带移鼠或点击",packets.isEmpty());
+        }
         callbacks.frame(jpeg);
         assertTrue(packets.isEmpty());
         assertNull(field(MainActivity.class,"panel").get(activity));
