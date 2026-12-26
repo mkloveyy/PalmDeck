@@ -188,7 +188,7 @@ public class ActivityTest {
     }
 
     // Each move carries both coordinates in one Android event, including parallel moves.
-    private static void twoFingers(Pad pad, float fromSpan, float toSpan, float dy) {
+    static void twoFingers(Pad pad, float fromSpan, float toSpan, float dy) {
         long start = SystemClock.uptimeMillis();
         var ids = new MotionEvent.PointerProperties[2];
         var points = new MotionEvent.PointerCoords[2];

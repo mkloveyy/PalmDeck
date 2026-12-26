@@ -107,7 +107,7 @@ server.status = { message, pin, active in
         case 5:
             expected = ["start", "audio on", "audio off", "audio on", "audio off", "stop",
                         "start", "audio on", "audio off", "source 1", "source 2",
-                        "shortcut 8 1", "source 0", "stop"]
+                        "scroll 0 -20", "shortcut 8 1", "source 0", "stop"]
         case 8:
             expected = ["shortcut 8 1"]
         default:
