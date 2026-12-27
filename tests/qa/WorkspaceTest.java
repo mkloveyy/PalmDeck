@@ -8,7 +8,9 @@ import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.widget.Switch;
 import android.widget.TextView;
 import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
@@ -128,7 +130,13 @@ public class WorkspaceTest {
         Rect visible = new Rect();
         assertTrue(text,button.getLocalVisibleRect(visible));
         assertEquals(text,button.getHeight(),visible.height());
-        assertTrue(text,button.isEnabled() && button.performClick());
+        assertTrue(text,button.isEnabled());
+        if (button instanceof Switch) {
+            Switch toggle = (Switch)button;
+            boolean before = toggle.isChecked();
+            toggle.performClick();
+            assertEquals(text,!before,toggle.isChecked());
+        } else assertTrue(text,button.performClick());
     }
 
     private void capture(String name) throws Exception {
@@ -269,6 +277,40 @@ public class WorkspaceTest {
         assertNull(field(MainActivity.class,"session").get(activity));
         assertFalse(main.hasCallbacks(reconnect));
         assertTrue(packets.isEmpty());
+    }
+
+    private void checkScreenshots(boolean allowed, boolean connected) {
+        Switch toggle = (Switch)find(root,"允许截屏");
+        assertNotNull(toggle);
+        assertEquals(allowed,toggle.isChecked());
+        assertEquals(allowed,activity.getPreferences(0).getBoolean("allowScreenshots",false));
+        int flags = activity.getWindow().getAttributes().flags;
+        assertEquals(!allowed,(flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
+        assertEquals(connected,(flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0);
+    }
+
+    private void reopen() {
+        controller.close();
+        controller = Robolectric.buildActivity(MainActivity.class).setup();
+        activity = controller.get();
+        root = activity.getWindow().getDecorView();
+    }
+
+    @Test public void rememberScreenshotChoiceAcrossSessions() throws Exception {
+        activity.showTools();
+        checkScreenshots(false,true);
+        click("允许截屏");
+        checkScreenshots(true,true);
+        assertTrue("截屏设置只在本机生效",packets.isEmpty());
+        capture("screenshots-on");
+        click("断开连接");
+        checkScreenshots(true,false);
+        reopen();
+        checkScreenshots(true,false);
+        click("允许截屏");
+        checkScreenshots(false,false);
+        reopen();
+        checkScreenshots(false,false);
     }
 
     @Test public void toggleStatsAndSound() throws Exception {

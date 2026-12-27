@@ -495,6 +495,12 @@ public class ActivityTest {
             assertArrayEquals(new byte[]{5,1}, packets.removeFirst());
             callbacks.focus(true);
             assertTrue(keyboard.isSoftInputVisible());
+            activity.hideKeyboard();
+            callbacks.focus(true);
+            assertFalse("收起键盘后重复的编辑焦点不应重弹", keyboard.isSoftInputVisible());
+            callbacks.focus(false);
+            callbacks.focus(true);
+            assertTrue("离开再进入输入框应自动弹出", keyboard.isSoftInputVisible());
             InputConnection ime = pad.onCreateInputConnection(new EditorInfo());
             assertTrue(ime.setComposingText("nihao", 1));
             assertTrue(packets.isEmpty());
@@ -507,6 +513,15 @@ public class ActivityTest {
             assertArrayEquals(new byte[]{4,51}, packets.removeFirst());
             assertTrue(ime.performEditorAction(EditorInfo.IME_ACTION_SEND));
             assertArrayEquals(new byte[]{4,36}, packets.removeFirst());
+            assertFalse("发送后应收起输入法", keyboard.isSoftInputVisible());
+            callbacks.focus(true);
+            callbacks.focus(true);
+            assertFalse("点发送后仍保留焦点不能重弹", keyboard.isSoftInputVisible());
+            activity.toggleKeyboard();
+            assertTrue("工具栏仍可手动打开", keyboard.isSoftInputVisible());
+            assertTrue(ime.performEditorAction(EditorInfo.IME_ACTION_UNSPECIFIED));
+            assertArrayEquals(new byte[]{4,36}, packets.removeFirst());
+            assertTrue("普通回车保留键盘", keyboard.isSoftInputVisible());
             assertTrue(packets.isEmpty());
             activity.onBackPressed();
             assertNull(session.get(activity));
