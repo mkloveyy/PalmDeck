@@ -26,7 +26,7 @@ final class Server {
     var preferenceDevice: Data? { temporarySession ? nil : phoneKey?.derRepresentation }
     private var lastReceived = Date()
     private var heartbeat: Timer?
-    private var frames = 0
+    private var sentFrames: [TimeInterval] = []
     private var latest: Data?
     private var video = false
     private var hd: Bool? // nil 表示客户端没有协商画质控制
@@ -44,6 +44,11 @@ final class Server {
     private var sound: SystemSound?
     private var soundPackets = 0
     private var extended = false
+    private var features = false
+    private var pairedSession = false
+    private var h264 = false
+    private var automatic = false
+    var allowClipboard = false
     private var listing = false
     private var switching = false
     private var waitingForSource = false
@@ -164,6 +169,7 @@ final class Server {
 
     private func accept(pairedByCode: Bool, waitForSource: Bool = false) {
         active = true
+        pairedSession = !pairedByCode
         temporarySession = pairedByCode && trusted
         waitingForSource = waitForSource
         canRegister = pairedByCode
@@ -227,14 +233,18 @@ final class Server {
 
     private func next() {
         read(1) { tag in
-            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0]
+            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7]
             let kind = Int(tag[0])
-            guard sizes.indices.contains(kind), kind != 0, kind <= 10 || self.extended else {
+            guard sizes.indices.contains(kind), kind != 0, kind <= 10 || self.extended,
+                  kind <= 17 || self.features else {
                 self.disconnect(); return
             }
             if sizes[kind] == 0 {
-                if kind == 7 {
-                    self.frames = max(0, self.frames - 1)
+                if kind == 7 && !self.sentFrames.isEmpty {
+                    let sent = self.sentFrames.removeFirst()
+                    if self.features && self.video {
+                        self.desktop.acknowledgeFrame(elapsed: ProcessInfo.processInfo.systemUptime - sent)
+                    }
                     self.flushFrame()
                 }
                 if kind == 8 && self.video && self.canInput { self.sendWindow() }
@@ -247,12 +257,14 @@ final class Server {
             self.read(sizes[kind]) { body in
                 func number(_ i: Int) -> Int { Int(body[i]) * 256 + Int(body[i+1]) }
                 switch kind {
-                case 1:
+                case 1, 20:
                     guard self.canInput else { break }
                     let mask = Int(body[4])
                     guard mask <= 2 else { self.disconnect(); return }
+                    let click = self.lastButton == 1 && mask == 0
+                    let hit = click && self.features && self.video ? self.desktop.editorHit() : nil
                     self.desktop.pointer(x: Double(number(0))/65535, y: Double(number(2))/65535, buttons: mask)
-                    if self.lastButton == 1 && mask == 0 { self.checkFocus() }
+                    if click { self.checkFocus(hit, click: kind == 20 ? number(5) : 0) }
                     self.lastButton = mask
                 case 2:
                     guard self.canInput else { break }
@@ -273,17 +285,25 @@ final class Server {
                         self.send(Data([9]))
                         if self.inputOnly { self.send(Data([17, 1])) }
                     }
+                    else if body[0] == 252 && self.extended && !self.features {
+                        self.features = true
+                        self.automatic = true
+                        self.send(Data([18, 1, 19, 2]))
+                    }
                     else if self.canInput && [36,48,51,53,123,124,125,126].contains(body[0]) { self.desktop.key(Int(body[0])) }
                 case 5:
+                    // 只应答明确请求回执的停流消息，避免握手期间旧消息抵消新回执。
+                    let confirmStop = body[0] == 3 && self.features
                     // PDR2 握手后，旧的开关画面消息不能提前解除选源限制。
                     if self.waitingForSource {
                         if body[0] == 2 && self.extended && !self.video && !self.switching {
                             self.waitingForSource = false
                             self.reportSession()
                         }
-                    } else if body[0] <= 1 && self.frameGate == .open {
+                    } else if (body[0] <= 1 || confirmStop) && self.frameGate == .open {
                         self.setVideo(body[0] == 1)
                     }
+                    if confirmStop { self.send(Data([22])) }
                 case 12:
                     let id = body.dropFirst().reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
                     self.selectSource(kind: body[0], id: id)
@@ -294,7 +314,28 @@ final class Server {
                 case 14: self.setSound(body[0] == 1)
                 case 15: self.send(Data([14] + body))
                 case 10:
-                    if self.hd != nil { self.setHD(body[0] == 1) }
+                    if self.features && body[0] <= 2 {
+                        self.automatic = body[0] == 2
+                        self.configureVideo()
+                        if self.automatic { self.send(Data([19, 2])) }
+                        else { self.setHD(body[0] == 1) }
+                    } else if !self.features && self.hd != nil { self.setHD(body[0] == 1) }
+                case 18:
+                    guard body[0] <= 1 else { self.disconnect(); return }
+                    self.h264 = body[0] == 1
+                    self.configureVideo()
+                case 19:
+                    let size = number(0)
+                    guard size <= 32768 else { self.disconnect(); return }
+                    if size == 0 { self.clipboard(nil) }
+                    else {
+                        self.read(size) { value in
+                            guard let text = String(bytes: value, encoding: .utf8) else { self.disconnect(); return }
+                            self.clipboard(text)
+                            self.next()
+                        }
+                        return
+                    }
                 case 9:
                     let size = number(0)
                     guard (1...256).contains(size) else {
@@ -321,6 +362,25 @@ final class Server {
     private func notice(_ message: String) {
         let data = Array(message.prefix(200).utf8.prefix(1024))
         send(Data([16] + bytes(data.count) + data))
+    }
+
+    // 只允许已验签的免码会话。即使配对码会话刚登记了公钥，也须先重新连接。
+    private func clipboard(_ text: String?) {
+        guard active, pairedSession, preferenceDevice != nil, allowClipboard, canInput else {
+            if text == nil { send(Data([21, 0, 0])) }
+            notice("请在 Mac 上允许已配对手机传输剪贴板文字")
+            return
+        }
+        if let text {
+            notice(ClipboardBridge.write(text) ? "已复制到 Mac" : "无法写入 Mac 剪贴板")
+        } else if let value = ClipboardBridge.read(), (1...32768).contains(value.utf8.count) {
+            var packet = Data([21] + bytes(value.utf8.count))
+            packet.append(contentsOf: value.utf8)
+            send(packet)
+        } else {
+            send(Data([21, 0, 0]))
+            notice("Mac 剪贴板没有可传输的普通文字，最多 32 KB")
+        }
     }
 
     private func endSession(_ message: String) {
@@ -410,11 +470,17 @@ final class Server {
         })
     }
 
-    private func checkFocus() {
+    private func checkFocus(_ hit: EditorHit?, click: Int) {
         guard video && canInput else { return }
         focusCheck?.cancel()
         let check = DispatchWorkItem { [weak self] in
             guard let self, self.active, self.video, self.canInput else { return }
+            if self.features {
+                guard let action = self.desktop.editorAction(hit) else { return }
+                self.send(Data([2, action] + bytes(click)))
+                if action == 2 { self.sendCaret() }
+                return
+            }
             let focus = self.desktop.focusedEditor()
             if focus || self.lastFocus { self.send(Data([2, focus ? 1 : 0])) }
             if focus && self.extended { self.sendCaret() }
@@ -424,23 +490,42 @@ final class Server {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: check)
     }
 
-    private func flushFrame() {
-        guard frames < 2, let jpg = latest else { return }
+    private func configureVideo() {
+        guard features, video else { return }
         latest = nil
-        frames += 1
+        desktop.configureVideo(h264: h264, adaptive: automatic) { [weak self, weak c = client] au, w, h, key in
+            guard let self, let c, self.client === c, self.video, self.h264, !self.switching,
+                  !self.waitingForSource, !self.sourceLost, self.sentFrames.count < 2,
+                  (1...6 * 1024 * 1024).contains(au.count) else { return false }
+            self.latest = nil
+            self.sendFrame(au, header: [20] + bytes(w) + bytes(h) + [key ? 1 : 0])
+            return true
+        }
+    }
+
+    private func sendFrame(_ data: Data, header: [UInt8]) {
+        sentFrames.append(ProcessInfo.processInfo.systemUptime)
         if frameGate == .waitingForFrame { frameGate = .waitingForAck }
-        var packet = Data([1] + bytes(jpg.count >> 16) + bytes(jpg.count & 65535))
-        packet.append(jpg)
+        var packet = Data(header + bytes(data.count >> 16) + bytes(data.count & 65535))
+        packet.append(data)
         send(packet)
+    }
+
+    private func flushFrame() {
+        guard sentFrames.count < 2, let jpg = latest else { return }
+        latest = nil
+        sendFrame(jpg, header: [1])
     }
 
     private func setHD(_ enabled: Bool, report: Bool = true) {
         hd = enabled
-        guard video else { send(Data([8, enabled ? 1 : 0])); return }
+        guard video else { send(Data([features ? 19 : 8, enabled ? 1 : 0])); return }
         desktop.setHD(enabled) { [weak self, weak c = client] applied in
             guard let self, let c, self.client === c, self.video, self.hd == enabled else { return }
             self.hd = applied
-            if report || enabled != applied { self.send(Data([8, applied ? 1 : 0])) }
+            if !self.automatic && (report || enabled != applied) {
+                self.send(Data([self.features ? 19 : 8, applied ? 1 : 0]))
+            }
         }
     }
 
@@ -456,6 +541,7 @@ final class Server {
         guard video != enabled else { return }
         video = enabled
         if !enabled {
+            focusCheck?.cancel()
             latest = nil
             frameGate = .open
             if sound != nil { setSound(false) }
@@ -481,6 +567,7 @@ final class Server {
             self.reportSession()
         })
         if hd == true { setHD(true, report: false) }
+        configureVideo()
     }
 
     private func disconnect(finalPacket: Data? = nil) {
@@ -503,6 +590,10 @@ final class Server {
         sound = nil
         soundPackets = 0
         extended = false
+        features = false
+        pairedSession = false
+        automatic = false
+        h264 = false
         listing = false
         switching = false
         waitingForSource = false
@@ -513,7 +604,7 @@ final class Server {
         video = false
         hd = nil
         lastButton = 0
-        frames = 0
+        sentFrames.removeAll()
         latest = nil
         if wasPaired {
             desktop.stop()

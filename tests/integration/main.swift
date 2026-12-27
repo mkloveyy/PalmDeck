@@ -3,6 +3,21 @@ import CoreGraphics
 
 // 只记录协议层收到的事件，不链接真实桌面实现。
 var events: [String] = []
+enum ClipboardBridge {
+    private static var value = "来自 Mac 📎"
+    static func read() -> String? {
+        events.append("read")
+        return value
+    }
+    static func write(_ text: String) -> Bool {
+        events.append("write")
+        value = text
+        return true
+    }
+}
+
+struct EditorHit { let action: UInt8 }
+
 final class SystemSound {
     private var active = false
     private static var starts = 0
@@ -22,6 +37,11 @@ final class SystemSound {
 
 final class Desktop {
     private var frame: ((Data) -> Void)?
+    private var avc: ((Data, Int, Int, Bool) -> Bool)?
+    private var pending = false
+    private var pressed: EditorHit?
+    private let key = Data([0,0,0,1,0x65])
+    private let delta = Data([0,0,0,1,0x41])
     private let picture = try! Data(contentsOf: URL(fileURLWithPath: "picture.jpg"))
     func start(waitForSource: Bool, onFrame: @escaping (Data) -> Void, onError: @escaping (String) -> Void) {
         frame = onFrame
@@ -31,9 +51,29 @@ final class Desktop {
         onFrame(picture)
     }
     func setHD(_ enabled: Bool, completion: @escaping (Bool) -> Void) { completion(enabled) }
+    func configureVideo(h264: Bool, adaptive: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {
+        if h264 && avc == nil {
+            // 两个未确认帧占满发送窗口，第三个帧等 ACK 才重试。
+            guard adaptive, onH264(key,1920,1080,true), onH264(delta,1920,1080,false),
+                  !onH264(delta,1920,1080,false) else { finish("自动画质或视频帧限流异常") }
+            avc = onH264
+            pending = true
+        } else if !h264 && avc != nil {
+            avc = nil
+            frame?(picture)
+        }
+    }
+    func acknowledgeFrame(elapsed: TimeInterval) {
+        if pending {
+            guard elapsed >= 0, avc?(delta,1920,1080,false) == true else { finish("未能根据 ACK 恢复传输") }
+            pending = false
+        }
+    }
     func stop() {
         if frame != nil { events.append("stop") }
         frame = nil
+        avc = nil
+        pending = false
     }
     func videoSources(completion: @escaping ([(UInt8, UInt32, String)]) -> Void) {
         completion([(1, 101, "副屏"), (2, 0xf1234567, "备忘录 📝")])
@@ -42,15 +82,22 @@ final class Desktop {
         let valid = (kind, id) == (1, 101) || (kind, id) == (2, 0xf1234567) || (kind, id) == (0, 0)
         if valid { events.append("source \(kind)") }
         completion(valid)
-        if valid { frame?(picture) }
+        if valid {
+            if let avc {
+                guard avc(key,1920,1080,true) else { finish("新来源首帧未送达") }
+            } else { frame?(picture) }
+        }
     }
     func resetSource() {}
     func shortcut(key: UInt8, flags: UInt8) { events.append("shortcut \(key) \(flags)") }
     func focusPoint() -> CGPoint? { CGPoint(x: 0.27, y: 0.76) }
     func cursor() -> (Double, Double) { (0.33, 0.67) }
     func focusedEditor() -> Bool { events.append("focus"); return true }
+    func editorHit() -> EditorHit? { pressed }
+    func editorAction(_ hit: EditorHit?) -> UInt8? { hit?.action }
     func frontWindow() -> CGRect? { CGRect(x: 0.12, y: 0.21, width: 0.43, height: 0.56) }
     func pointer(x: Double, y: Double, buttons: Int) {
+        pressed = buttons == 1 ? EditorHit(action: x < 0.5 ? 2 : 3) : nil
         events.append("pointer \(Int((x*100).rounded())) \(Int((y*100).rounded())) \(buttons)")
     }
     func scroll(dx: Int, dy: Int) { events.append("scroll \(dx) \(dy)") }
@@ -100,7 +147,7 @@ server.status = { message, pin, active in
         let expected: [String]
         switch sessions {
         case 1:
-            expected = ["start", "pointer 21 80 1", "pointer 21 80 0", "focus",
+            expected = ["start", "pointer 21 80 1", "pointer 21 80 0", "pointer 72 80 1", "pointer 72 80 0",
                         "scroll -23 74", "text 你好，Mac 👋", "key 36", "stop",
                         "pointer 52 34 2", "pointer 52 34 0", "start", "stop"]
         case 2:
@@ -110,10 +157,12 @@ server.status = { message, pin, active in
         case 4:
             expected = ["key 36", "start", "stop"]
         case 5:
-            expected = ["start", "audio on", "audio off", "audio on", "audio off", "stop",
+            expected = ["start", "read", "write", "read", "audio on", "audio off", "audio on", "audio off", "stop",
                         "start", "audio on", "audio off", "source 1", "source 2",
                         "scroll 0 -20", "shortcut 8 1", "source 0", "stop"]
         case 8:
+            expected = ["start", "pointer 21 80 1", "pointer 21 80 0", "focus", "stop"]
+        case 9:
             expected = ["shortcut 8 1"]
         default:
             expected = ["start", "stop"]
@@ -126,12 +175,13 @@ server.status = { message, pin, active in
                   Server(defaults: defaults).trusted else { finish("重启后没有读到原配对") }
             server.allowSystemSound = true
         }
+        if sessions == 4 || sessions == 5 { server.allowClipboard = true }
         if sessions == 5 { server.allowSystemSound = false }
-        if sessions == 7 {
+        if sessions == 8 {
             server.inputOnly = true
             server.allowSystemSound = true // 仅键鼠模式优先，仍不允许录制声音。
         }
-        if sessions == 8 { finish() }
+        if sessions == 9 { finish() }
     }
     FileHandle.standardOutput.write(Data((pin + "\n").utf8))
 }

@@ -2,6 +2,9 @@ package dev.palmdeck;
 
 import android.app.Activity;
 import android.app.PictureInPictureParams;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.pm.PackageManager;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
@@ -26,6 +29,8 @@ public final class MainActivity extends Activity {
     private EditText pin, mac, phone;
     private TextView title, edit, feedback, connect, hint, useCode;
     private SharedPreferences prefs;
+    private MacProfiles profiles;
+    private Updates updates;
     private String macIP, phoneIP;
     private CheckBox remember;
     private Switch screenshots;
@@ -62,6 +67,8 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         ime = getSystemService(InputMethodManager.class);
         prefs = getPreferences(MODE_PRIVATE);
+        profiles = new MacProfiles(prefs);
+        updates = new Updates(this, () -> resumed && !pip && session == null && retry == 0);
         applyScreenshots(prefs.getBoolean("allowScreenshots", false));
         root = new FrameLayout(this);
         root.setBackgroundColor(INK);
@@ -71,6 +78,7 @@ public final class MainActivity extends Activity {
             left = cutout == null ? 0 : cutout.getSafeInsetLeft();
             right = cutout == null ? 0 : cutout.getSafeInsetRight();
             int bottom;
+            boolean wasVisible = keyboard;
             if (Build.VERSION.SDK_INT >= 30) {
                 bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
                 keyboard = insets.isVisible(WindowInsets.Type.ime());
@@ -84,6 +92,7 @@ public final class MainActivity extends Activity {
             if (panel instanceof FrameLayout) layoutSheet(panel);
             cover.setVisibility(isPortrait() && keyboard ? View.GONE : View.VISIBLE);
             if (pad != null) {
+                if (wasVisible && !keyboard && session != null) session.editorFocus.hidden();
                 pad.safeEdges(left, right);
                 pad.keyboardVisible(keyboard);
                 main.removeCallbacks(followTyping);
@@ -112,6 +121,7 @@ public final class MainActivity extends Activity {
         // 从 Tailscale 切回来时只补空白字段，不覆盖手动输入。
         if (addresses.getVisibility() == View.VISIBLE && phone.length() == 0)
             phone.setText(vpnAddress());
+        updates.onIdle();
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
@@ -215,6 +225,11 @@ public final class MainActivity extends Activity {
     }
     private void arrangePairing() {
         boolean vertical = isPortrait();
+        boolean compact = !vertical && getResources().getConfiguration().screenHeightDp < 360;
+        int inset = dp(compact ? 4 : 16);
+        form.getChildAt(0).setPadding(dp(26),inset,dp(32),inset);
+        feedback.setMinLines(compact ? 1 : 2);
+        feedback.setPadding(0,dp(compact ? 3 : 9),0,0);
         pairing.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         cover.setLayoutParams(vertical ? new LinearLayout.LayoutParams(MATCH_PARENT,0,.83f)
                 : new LinearLayout.LayoutParams(0,MATCH_PARENT,1.12f));
@@ -236,7 +251,6 @@ public final class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setGravity(Gravity.CENTER_VERTICAL);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(26), dp(16), dp(32), dp(16));
         form.addView(box, MATCH_PARENT, WRAP_CONTENT);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -302,10 +316,19 @@ public final class MainActivity extends Activity {
         useCode = label("改用配对码", 13, MINT, false);
         useCode.setGravity(Gravity.CENTER);
         useCode.setOnClickListener(v -> { if (session == null) showPairing(!byCode); });
-        box.addView(useCode, MATCH_PARENT, dp(42));
+        LinearLayout links = new LinearLayout(this);
+        TextView devices = label("我的 Mac",13,MINT,false);
+        devices.setGravity(Gravity.CENTER);
+        devices.setOnClickListener(v -> chooseMac());
+        TextView check = label("检查更新",13,MINT,false);
+        check.setGravity(Gravity.CENTER);
+        check.setOnClickListener(v -> {
+            if (session == null && retry == 0) { hideKeyboard(); updates.show(); }
+        });
+        for (View option : new View[]{devices, useCode, check})
+            links.addView(option,new LinearLayout.LayoutParams(0,dp(46),1));
+        box.addView(links,MATCH_PARENT,WRAP_CONTENT);
         feedback = label("请保持两台设备的 Tailscale 已开启", 12, MUTED, false);
-        feedback.setPadding(0, dp(9), 0, 0);
-        feedback.setMinLines(2);
         feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         box.addView(feedback);
         return layout;
@@ -372,9 +395,25 @@ public final class MainActivity extends Activity {
         root.requestFocus();
     }
 
+    private void chooseMac() {
+        if (session != null || retry != 0) return;
+        hideKeyboard();
+        profiles.show(this, () -> {
+            forgetView();
+            pin.setText("");
+            remember.setChecked(false);
+            macIP = prefs.getString("macIP","");
+            phoneIP = prefs.getString("phoneIP","");
+            loadAddresses();
+        }, () -> {
+            showAddresses();
+            mac.setText("");
+            mac.requestFocus();
+        });
+    }
+
     private void loadAddresses() {
-        // 旧版仅保存 paired，第一次免码连接成功后才绑定目标地址。
-        trusted = prefs.getBoolean("paired", false) && macIP.equals(prefs.getString("pairedMac", macIP));
+        trusted = profiles.trusted(macIP);
         if (Link.validAddress(macIP) && Link.validAddress(phoneIP) && !macIP.equals(phoneIP)) {
             showPairing(!trusted);
             feedback.setTextColor(MUTED);
@@ -396,7 +435,7 @@ public final class MainActivity extends Activity {
         if (!macIP.equals(target) || !phoneIP.equals(source)) forgetView();
         macIP = target;
         phoneIP = source;
-        prefs.edit().putString("macIP", target).putString("phoneIP", source).apply();
+        profiles.save(target, source);
         loadAddresses();
     }
 
@@ -406,7 +445,7 @@ public final class MainActivity extends Activity {
         edit.setVisibility(View.VISIBLE);
         title.setText(byCode ? "配对 Mac" : "已配对");
         connect.setText("连接 Mac");
-        hint.setText(byCode ? macIP + "  ·  输入 Mac 上的配对码" : macIP + "  ·  可直接免码连接");
+        hint.setText(profiles.label(macIP) + (byCode ? "  ·  输入 Mac 上的配对码" : "  ·  可直接免码连接"));
         pin.setVisibility(byCode ? View.VISIBLE : View.GONE);
         remember.setText(trusted ? "重新记住这台手机" : "记住这台手机，下次免码连接");
         remember.setVisibility(byCode ? View.VISIBLE : View.GONE);
@@ -420,7 +459,7 @@ public final class MainActivity extends Activity {
 
     private void rememberMac() {
         trusted = true;
-        prefs.edit().putBoolean("paired", true).putString("pairedMac", macIP).apply();
+        profiles.remember(macIP);
         remember.setChecked(false);
     }
 
@@ -489,6 +528,7 @@ public final class MainActivity extends Activity {
         edit.setVisibility(View.INVISIBLE);
         useCode.setVisibility(View.GONE);
         session = new Session();
+        session.pairedSession = !byCode;
         session.register = byCode && remember.isChecked();
         session.link.connect(code, !byCode || session.register ? new DeviceKey() : null, deferVideo);
     }
@@ -496,7 +536,11 @@ public final class MainActivity extends Activity {
     private final class Session implements Link.Listener {
         final Link link = new Link(this, macIP, phoneIP);
         boolean register, modern, rejected;
-        boolean extended, inputOnly, wantsAudio, waitingSource, firstFrame, restoring, editorFocused;
+        boolean extended, inputOnly, wantsAudio, waitingSource, firstFrame, restoring;
+        boolean features, pairedSession;
+        final EditorFocus editorFocus = new EditorFocus();
+        final VideoDecoder decoder = new VideoDecoder();
+        long clipboardUntil;
         long connectedAt;
         int kind;
         long id;
@@ -512,6 +556,13 @@ public final class MainActivity extends Activity {
         }
         @Override public void quality(boolean hd) {
             runOnUiThread(() -> { if (session == this && pad != null) pad.quality(hd); });
+        }
+        @Override public void quality(int mode) {
+            runOnUiThread(() -> { if (session == this && pad != null) pad.quality(mode); });
+        }
+        @Override public void features() {
+            link.codec(VideoDecoder.supported());
+            runOnUiThread(() -> { if (session == this) features = true; });
         }
         @Override public void window(float left, float top, float width, float height) {
             runOnUiThread(() -> {
@@ -542,6 +593,11 @@ public final class MainActivity extends Activity {
                 pad = new Pad(MainActivity.this, link, x, y);
                 pad.safeEdges(left, right);
                 root.addView(pad);
+                decoder.attach(root, pad, this::confirmFrame, () -> {
+                    if (session != this) return;
+                    link.codec(false);
+                    tip("硬件解码不可用，已请求切换到 JPEG");
+                });
                 pad.requestFocus();
                 if (!deferVideo) {
                     pad.restoreView(savedView);
@@ -564,12 +620,19 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (session != this || pad == null || ((waitingSource || restoring) && !firstFrame)) return;
                 pad.frame(bitmap);
-                if (firstFrame) {
-                    firstFrame = false;
-                    link.confirmSource();
-                    finishSwitch();
-                }
+                confirmFrame();
             });
+        }
+        @Override public void avc(byte[] au, int width, int height, boolean key) {
+            // 切源确认前保留旧流的预测帧链，若选择失败可继续观看；重连时只接收已确认的新来源。
+            decoder.post(au, width, height, key, () -> session == this && pad != null && !pad.pure()
+                    && (!restoring || firstFrame));
+        }
+        private void confirmFrame() {
+            if (session != this || pad == null || !firstFrame) return;
+            firstFrame = false;
+            link.confirmSource();
+            finishSwitch();
         }
         private void finishSwitch() {
             if (restoring) pad.restoreView(savedView);
@@ -578,18 +641,21 @@ public final class MainActivity extends Activity {
             dismissPanel();
         }
         @Override public void focus(boolean editable) {
+            editor(editable ? 1 : 0);
+        }
+        @Override public void editor(int action) {
+            editor(action, -1);
+        }
+        @Override public void editor(int action, int click) {
             runOnUiThread(() -> {
-                if (session != this || pad == null) return;
-                // 点击发送等按钮后，Mac 可能仍报告同一输入框有焦点。只在进入编辑状态时弹一次。
-                if (!editable) editorFocused = false;
+                if (session != this || pad == null || (click >= 0 && !link.currentClick(click))) return;
+                if (action == 0) editorFocus.reset();
                 if (pad.pure() || !resumed || pip || panel != null) return;
-                if (editable) {
-                    if (!editorFocused && !keyboard) showKeyboard();
-                    editorFocused = true;
-                } else {
+                boolean show = editorFocus.update(action);
+                if (action == 0 || action == 3) {
                     pad.caret(-1, -1);
-                    if (keyboard) hideKeyboard();
-                }
+                    if (keyboard || action == 3) hideKeyboard();
+                } else if (show && !keyboard) showKeyboard();
             });
         }
         @Override public void extended() {
@@ -678,7 +744,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 firstFrame = true;
-                editorFocused = false;
+                editorFocus.reset();
                 kind = pendingKind;
                 id = pendingID;
                 name = pendingName;
@@ -699,6 +765,21 @@ public final class MainActivity extends Activity {
         }
         @Override public void notice(String message) {
             runOnUiThread(() -> { if (session == this) tip(message); });
+        }
+        @Override public void clipboard(String text) {
+            runOnUiThread(() -> {
+                boolean recent = clipboardUntil > SystemClock.elapsedRealtime();
+                clipboardUntil = 0;
+                if (session != this || !pairedSession || !resumed || pip || !recent || text.isEmpty()) return;
+                ClipData clip = ClipData.newPlainText("PalmDeck",text);
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
+                clip.getDescription().setExtras(extras);
+                try {
+                    getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+                    tip("已复制到手机");
+                } catch (SecurityException e) { tip("手机不允许写入剪贴板"); }
+            });
         }
         @Override public void audio(byte[] pcm) {
             RemoteSound output = sound;
@@ -868,6 +949,7 @@ public final class MainActivity extends Activity {
                 }
             });
         }
+        if (s.features) action(box,"剪贴板","传输文字 ›",() -> clipboardMenu(s));
         if (!pad.pure()) action(box,"画中画","仅观看",() -> { dismissPanel(); pictureInPicture(); });
         action(box,"性能统计",showStats ? "隐藏" : "显示",() -> {
             showStats = !showStats;
@@ -877,9 +959,36 @@ public final class MainActivity extends Activity {
         action(box,"断开连接",trusted ? "保留配对" : "结束本次",() -> disconnect("已断开连接"));
     }
 
+    private void clipboardMenu(Session s) {
+        if (session != s) return;
+        if (!s.pairedSession) { tip("请记住这台手机，再免码连接后使用剪贴板"); return; }
+        LinearLayout box = sheet("剪贴板",false);
+        box.addView(label("需在 Mac 上允许传输。仅复制普通文字，最多 32 KB，替换目标剪贴板。",13,MUTED,false));
+        action(box,"从 Mac 复制到手机","接收",() -> {
+            dismissPanel();
+            s.clipboardUntil = SystemClock.elapsedRealtime() + 10000;
+            s.link.requestClipboard();
+        });
+        action(box,"从手机复制到 Mac","发送",() -> {
+            dismissPanel();
+            ClipData clip;
+            try { clip = getSystemService(ClipboardManager.class).getPrimaryClip(); }
+            catch (SecurityException e) { tip("手机不允许读取剪贴板"); return; }
+            if (clip != null && clip.getDescription().getExtras() != null &&
+                    clip.getDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE,false)) {
+                tip("已跳过标为敏感的剪贴板内容");
+                return;
+            }
+            CharSequence text = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
+            if (TextUtils.isEmpty(text) || !s.link.sendClipboard(text.toString()))
+                tip("手机剪贴板没有可传输的普通文字，最多 32 KB");
+        });
+    }
+
+    void editorTap() { if (session != null) session.editorFocus.tap(); }
     void toggleKeyboard() { if (keyboard) dismissTyping(); else showKeyboard(); }
     void dismissTyping() {
-        if (session != null) session.editorFocused = true;
+        if (session != null) session.editorFocus.dismiss();
         hideKeyboard();
     }
     private void showKeyboard() {
@@ -915,6 +1024,7 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(followTyping);
         dismissPanel();
         hideKeyboard();
+        if (session != null) session.decoder.close();
         if (pad != null) {
             pad.cancel();
             root.removeView(pad);
@@ -940,6 +1050,7 @@ public final class MainActivity extends Activity {
         feedback.setText(reason);
         feedback.setTextColor(MUTED);
         root.requestFocus();
+        if (resumed) updates.onIdle();
     }
     @Override public void onBackPressed() {
         if (panel instanceof FrameLayout) dismissPanel();
@@ -950,6 +1061,8 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         resumed = false;
+        if (pad != null) pad.cancel();
+        if (session != null) session.clipboardUntil = 0;
         main.removeCallbacks(followTyping);
         if (retry > 0 && pad == null) disconnect("已取消自动重连");
         super.onPause();
@@ -958,5 +1071,9 @@ public final class MainActivity extends Activity {
         // 画中画仍可见时只会暂停；完全不可见后结束共享与声音。
         disconnect(trusted ? "已暂停共享，可直接重新连接" : "已暂停共享，请用新的配对码连接");
         super.onStop();
+    }
+    @Override protected void onDestroy() {
+        updates.close();
+        super.onDestroy();
     }
 }

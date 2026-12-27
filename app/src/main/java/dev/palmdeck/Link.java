@@ -9,6 +9,8 @@ import java.net.InetSocketAddress;
 import java.net.ProtocolException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Locale;
@@ -31,6 +33,12 @@ final class Link {
         default void quality(boolean hd) {}
         default void untrusted() {}
         default void extended() {}
+        default void features() {}
+        default void editor(int action) { focus(action == 1 || action == 2); }
+        default void editor(int action, int click) { editor(action); }
+        default void quality(int mode) {}
+        default void avc(byte[] au, int width, int height, boolean key) {}
+        default void clipboard(String text) {}
         default void sources(int[] kinds, long[] ids, String[] names) {}
         default void sourceChanged(boolean ok, float x, float y) {}
         default void audio(byte[] pcm) {}
@@ -46,10 +54,12 @@ final class Link {
     private final Socket socket;
     private final String macIP, phoneIP;
     private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
-    private volatile boolean stopped, extended;
+    private volatile boolean stopped, extended, features, requestedClipboard, avcEnabled;
+    static final int MAX_CLIP = 32768;
     private volatile long mediaBytes;
     private volatile int mediaFrames, rtt = -1;
     private int buttons;
+    private volatile int clickId, videoStops;
     private byte[] pendingMove;
 
     Link(Listener listener, String macIP, String phoneIP) {
@@ -162,11 +172,16 @@ final class Link {
                         if (stopped) return;
                         mediaBytes += size;
                         mediaFrames++;
-                        listener.frame(jpeg);
+                        if (videoStops == 0) listener.frame(jpeg);
                         enqueue(new byte[]{7});
                         break;
                     case 2:
-                        listener.focus(in.readUnsignedByte() == 1);
+                        int action = in.readUnsignedByte();
+                        if (action > (features ? 3 : 1)) throw new ProtocolException();
+                        if (features) {
+                            int click = in.readUnsignedShort();
+                            if (currentClick(click)) listener.editor(action, click);
+                        } else listener.editor(action);
                         break;
                     case 3:
                         break;
@@ -203,6 +218,8 @@ final class Link {
                     case 9:
                         if (!extended) {
                             extended = true;
+                            // 旧 Mac 忽略保留键码，在明确答复前不发送 0.5 消息。
+                            key(252);
                             listener.extended();
                         }
                         break;
@@ -242,6 +259,49 @@ final class Link {
                         break;
                     case 17:
                         listener.inputOnly(readFlag(in));
+                        break;
+                    case 18:
+                        if (features || in.readUnsignedByte() != 1) throw new ProtocolException();
+                        features = true;
+                        listener.features();
+                        break;
+                    case 19:
+                        int mode = in.readUnsignedByte();
+                        if (!features || mode > 2) throw new ProtocolException();
+                        listener.quality(mode);
+                        break;
+                    case 20:
+                        int w = in.readUnsignedShort(), h = in.readUnsignedShort();
+                        boolean keyFrame = readFlag(in);
+                        int n = in.readInt();
+                        if (!features || w < 2 || h < 2 || w > 2560 || h > 2560 ||
+                                ((w | h) & 1) != 0 || n <= 0 || n > 6 * 1024 * 1024)
+                            throw new ProtocolException();
+                        byte[] au = new byte[n];
+                        in.readFully(au);
+                        // 回退 JPEG 时，线上仍可能有至多两帧需要确认。
+                        if (!stopped && avcEnabled && videoStops == 0) {
+                            mediaBytes += n;
+                            mediaFrames++;
+                            listener.avc(au, w, h, keyFrame);
+                        }
+                        enqueue(new byte[]{7});
+                        break;
+                    case 21:
+                        int count = in.readUnsignedShort();
+                        if (!features || !requestedClipboard || count > MAX_CLIP) throw new ProtocolException();
+                        byte[] text = new byte[count];
+                        in.readFully(text);
+                        requestedClipboard = false;
+                        try {
+                            listener.clipboard(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(text)).toString());
+                        } catch (CharacterCodingException e) {
+                            throw new ProtocolException();
+                        }
+                        break;
+                    case 22:
+                        if (!features) throw new ProtocolException();
+                        synchronized (this) { if (videoStops > 0) videoStops--; }
                         break;
                     default:
                         throw new ProtocolException();
@@ -360,9 +420,19 @@ final class Link {
         return Math.max(0, Math.min(65535, Math.round(v * 65535f)));
     }
 
+    boolean currentClick(int click) { return click == clickId; }
+
     synchronized void pointer(float x, float y, int mask) {
         int a = position(x), b = position(y);
         byte[] packet = {1, (byte)(a >> 8), (byte)a, (byte)(b >> 8), (byte)b, (byte)mask};
+        if (mask == 1 && buttons != 1) clickId = (clickId + 1) & 65535;
+        // 回报可能晚于下一次点击。仅新版左键释放携带本次编号。
+        if (features && buttons == 1 && mask == 0) {
+            packet = java.util.Arrays.copyOf(packet,8);
+            packet[0] = 20;
+            packet[6] = (byte)(clickId >> 8);
+            packet[7] = (byte)clickId;
+        }
         // Only collapse adjacent absolute moves. Keep each press, release and drag origin.
         if (mask == buttons && pendingMove != null && pendingMove == queue.peekLast()) {
             queue.removeLast();
@@ -396,8 +466,33 @@ final class Link {
 
     void requestWindow() { enqueue(new byte[]{8}); }
     void quality(boolean hd) { enqueue(new byte[]{10, (byte)(hd ? 1 : 0)}); }
+    void quality(int mode) {
+        if (features && mode >= 0 && mode <= 2) enqueue(new byte[]{10, (byte)mode});
+    }
+    void codec(boolean h264) {
+        if (!features) return;
+        avcEnabled = h264;
+        enqueue(new byte[]{18, (byte)(h264 ? 1 : 0)});
+    }
+    synchronized void requestClipboard() {
+        if (!features || requestedClipboard || stopped) return;
+        requestedClipboard = true;
+        enqueue(new byte[]{19, 0, 0});
+    }
+    boolean sendClipboard(String text) {
+        if (!features || stopped || text.isEmpty() || text.length() > MAX_CLIP) return false;
+        byte[] data = text.getBytes(StandardCharsets.UTF_8);
+        if (data.length > MAX_CLIP) return false;
+        enqueue(ByteBuffer.allocate(3 + data.length).put((byte)19).putShort((short)data.length).put(data).array());
+        return true;
+    }
     void key(int code) { enqueue(new byte[]{4, (byte)code}); }
-    void video(boolean enabled) { enqueue(new byte[]{5, (byte)(enabled ? 1 : 0)}); }
+    synchronized void video(boolean enabled) {
+        // 立即切回画面时，旧流已在途的帧只回 ACK，等 Mac 报告停止后再解码。
+        boolean waitForStop = !enabled && features;
+        if (waitForStop) videoStops++;
+        enqueue(new byte[]{5, (byte)(enabled ? 1 : waitForStop ? 3 : 0)});
+    }
     void resumePad() { if (extended) enqueue(new byte[]{5, 2}); }
     void sources() { if (extended) enqueue(new byte[]{11}); }
     void selectSource(int kind, long id) {

@@ -26,6 +26,9 @@ final class Host: ObservableObject {
     @Published var allowSystemSound = false {
         didSet { server.allowSystemSound = active && allowSystemSound && !inputOnly }
     }
+    @Published var allowClipboard = false {
+        didSet { server.allowClipboard = active && canRemember && allowClipboard }
+    }
     @Published var resumeOnWake = false
     @Published private(set) var pendingWake = false
     private var wakeDeadline: Date?
@@ -72,13 +75,15 @@ final class Host: ObservableObject {
             defaults.removeObject(forKey: "phonePreferences")
         }
         allowSystemSound = matches && saved?["sound"] as? Bool == true
+        allowClipboard = matches && saved?["clipboard"] as? Bool == true
         resumeOnWake = matches && saved?["wake"] as? Bool == true
     }
 
     // 只保存本机手动勾选的偏好，不保存共享、播放或待唤醒状态。
     func savePreferences() {
         guard let preferenceDevice else { return }
-        defaults.set(["device": preferenceDevice, "sound": allowSystemSound, "wake": resumeOnWake],
+        defaults.set(["device": preferenceDevice, "sound": allowSystemSound, "wake": resumeOnWake,
+                      "clipboard": allowClipboard],
                      forKey: "phonePreferences")
     }
 
@@ -246,6 +251,7 @@ final class Host: ObservableObject {
         message = "正在连接 Tailscale 网络…"
         server.inputOnly = inputOnly
         server.allowSystemSound = allowSystemSound && !inputOnly
+        server.allowClipboard = canRemember && allowClipboard
         server.start(local: macIP, peer: phoneIP)
         updateSharingState()
     }
@@ -253,7 +259,9 @@ final class Host: ObservableObject {
 
 struct HostView: View {
     @ObservedObject var host: Host
+    @ObservedObject var updates: MacUpdates
     @State private var inspecting = false
+    @State private var showingUpdates = false
 
     private func address(_ title: String, _ value: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -290,12 +298,15 @@ struct HostView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 11) {
+            HStack(spacing: 7) {
                 Image(systemName: "cursorarrow.motionlines").font(.system(size: 24)).foregroundStyle(mint)
                 Text("PalmDeck").font(.system(size: 24, weight: .bold, design: .rounded))
+                    .lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
                 Circle().fill(host.listening ? mint : .secondary).frame(width: 7, height: 7)
                 Text(host.stateLabel).foregroundStyle(.secondary)
+                Button(updates.available == nil ? "更新" : "有新版") { showingUpdates = true }
+                    .popover(isPresented: $showingUpdates) { UpdateView(host: host, updates: updates) }
                 Button("出门前检查") { host.refresh(); inspecting = true }
                     .popover(isPresented: $inspecting) { ReadinessView(host: host) }
             }
@@ -338,6 +349,11 @@ struct HostView: View {
                     Spacer()
                     Button(host.active || host.pendingWake ? "取消授权并停止" : "取消授权") { host.forget() }
                 }
+                Toggle("允许已配对手机手动传输剪贴板文字", isOn: Binding(get: { host.allowClipboard }, set: {
+                    host.allowClipboard = $0
+                    host.savePreferences()
+                })).disabled(!host.canRemember)
+                    .help("只在手机主动请求时收发纯文本。剪贴板中可能有密码等敏感信息。")
             }
             if host.active && host.trusted {
                 Toggle("等待远程连接时防止 Mac 自动睡眠", isOn: $host.keepAwake)
@@ -371,12 +387,41 @@ struct HostView: View {
                                     (host.canStart ? mint : Color.white.opacity(0.12)), in: RoundedRectangle(cornerRadius: 12))
                     .contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .disabled(!host.active && !host.pendingWake && !host.canStart)
+                .disabled(updates.installing || (!host.active && !host.pendingWake && !host.canStart))
             Text("关闭窗口后仍在菜单栏运行。停止共享或退出才能关闭连接。")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
         }
         .padding(23).frame(width: 468).background(ink).preferredColorScheme(.dark)
         .onAppear { host.observeLifecycle(); host.refresh() }
+    }
+}
+
+private struct UpdateView: View {
+    @ObservedObject var host: Host
+    @ObservedObject var updates: MacUpdates
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("PalmDeck " + updates.version).font(.headline)
+                Spacer()
+                Button("检查更新") { updates.check() }.disabled(updates.busy)
+            }
+            Toggle("每天自动检查更新", isOn: $updates.automatic)
+            Text("检查时会连接 GitHub。只有确认安装后才会下载。").foregroundStyle(.secondary)
+            if !updates.status.isEmpty { Text(updates.status) }
+            if updates.available != nil {
+                let sharing = host.active || host.pendingWake
+                Text(sharing ? "请先停止共享或取消唤醒恢复，再安装更新。" : "保留配对。更新重启后，需手动开启连接。")
+                    .foregroundStyle(.secondary)
+                Button("下载并安装，重启 PalmDeck") {
+                    updates.install { host.active || host.pendingWake }
+                }.disabled(sharing || updates.busy)
+            }
+            Link("在 GitHub 查看发布与手动安装包", destination: MacUpdates.releases)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(19).frame(width: 355, alignment: .leading)
     }
 }
 
@@ -455,12 +500,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 struct PalmDeckApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject var host = Host()
+    @StateObject private var updates = MacUpdates()
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     var body: some Scene {
         Window("PalmDeck \(version)", id: "palmdeck") {
-            HostView(host: host)
+            HostView(host: host, updates: updates)
         }.windowResizability(.contentSize)
-        MenuBarExtra("PalmDeck · \(host.stateLabel)", systemImage: host.listening ? "display.and.arrow.down" : "display") {
+        MenuBarExtra("PalmDeck · \(host.stateLabel)", systemImage: updates.available != nil ? "arrow.down.circle.fill" :
+                         host.listening ? "display.and.arrow.down" : "display") {
             HostMenu(host: host)
         }
     }

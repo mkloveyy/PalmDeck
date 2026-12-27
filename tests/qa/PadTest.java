@@ -9,6 +9,7 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.Deque;
+import java.util.concurrent.TimeUnit;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -16,6 +17,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowChoreographer;
+import org.robolectric.shadows.ShadowLooper;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -80,6 +83,46 @@ public class PadTest {
         pad.draw(new Canvas(image));
         try (FileOutputStream out = new FileOutputStream(name+".png")) {
             assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,out));
+        }
+    }
+
+    @Test public void qualityCycleUsesNegotiatedModes() throws Exception {
+        tap(190,58);
+        assertArrayEquals(new byte[]{10,0},packets.removeFirst());
+        pad.quality(false);
+        tap(190,58);
+        assertArrayEquals(new byte[]{10,1},packets.removeFirst());
+        field(Link.class,"features").setBoolean(link,true);
+        pad.quality(2);
+        pad.quality(false); // 延迟的旧版画质确认不覆盖自动模式。
+        capture("quality-auto");
+        for (int next : new int[]{1,0,2}) {
+            tap(190,58);
+            assertArrayEquals(new byte[]{10,(byte)next},packets.removeFirst());
+            pad.quality(next);
+        }
+        assertTrue(packets.isEmpty());
+    }
+
+    @Test public void momentumStopsOnTouchAndSourceChange() {
+        ShadowChoreographer.setPaused(true);
+        activity.get().setContentView(pad);
+        ShadowLooper.idleMainLooper(32,TimeUnit.MILLISECONDS);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            ActivityTest.twoFingers(pad,48,48,-160);
+            packets.clear();
+            for (int i = 0; i < 12 && packets.isEmpty(); i++)
+                ShadowLooper.idleMainLooper(16,TimeUnit.MILLISECONDS);
+            assertFalse("双指离开后继续滚动",packets.isEmpty());
+            for (byte[] packet : packets) {
+                assertEquals(2,packet[0]);
+                assertEquals(-1,packet[3]);
+            }
+            packets.clear();
+            if (attempt == 0) tap(360,410);
+            else pad.sourceChanged(.5f,.5f);
+            ShadowLooper.idleMainLooper(300,TimeUnit.MILLISECONDS);
+            assertTrue("停止惯性后不能补滚或误点",packets.isEmpty());
         }
     }
 

@@ -41,7 +41,7 @@ public final class GestureTest implements Gesture.Sink {
         g.down(7, 200, 45, 180);
         g.hold(520);
         for (int i = 1; i <= 20; i++) {
-            g.pair(3, 20 + i * .25f, 25 - i, 200 + i * .25f, 45 - i);
+            g.pair(3, 20 + i * .25f, 25 - i, 200 + i * .25f, 45 - i, 180 + i*16);
         }
         g.up(7, 205, 25, 700);
         g.up(3, 40, 70, 740);
@@ -56,27 +56,76 @@ public final class GestureTest implements Gesture.Sink {
     private void scaling() {
         g.down(8, 100, 120, 0);
         g.down(3, 200, 120, 10);
-        g.pair(8, 98, 120, 202, 120);
-        g.pair(8, 85, 120, 215, 120);
-        g.pair(3, 250, 130, 50, 130);
+        g.pair(8, 98, 120, 202, 120, 26);
+        g.pair(8, 85, 120, 215, 120, 42);
+        g.pair(3, 250, 130, 50, 130, 58);
         check(Math.abs(zoom-2) < .001f && sx == 0 && sy == 0, "持续放大，途中换指针顺序");
-        g.pair(8, 100, 180, 200, 180);
+        g.pair(8, 100, 180, 200, 180, 122);
         g.up(3, 200, 180, 140);
         g.move(8, 73, 96, 160);
         g.up(8, 73, 96, 180);
         check(Math.abs(zoom-1) < .001f && x == 0 && y == 0 && sx == 0 && sy == 0
-                && buttons.isEmpty(), "捏回原始比例，抬手不触发滚动、右键或移动");
+                && buttons.isEmpty() && !g.flinging(), "捏回原始比例，抬手不触发滚动、右键或移动");
         g.down(0, 30, 60, 500);
         g.down(1, 30, 160, 520);
-        g.pair(0, 30, 50, 30, 150);
-        g.pair(0, 30, 30, 30, 145);
+        g.pair(0, 30, 50, 30, 150, 536);
+        g.pair(0, 30, 30, 30, 145, 552);
         check(sy == -45 && Math.abs(zoom-1) < .001f, "同向滚动不因指距抖动切到缩放");
         g.cancel();
         g.down(0, 30, 60, 800);
         g.down(1, 30, 160, 820);
-        g.pair(0, 30, 60, 30, 210);
+        g.pair(0, 30, 60, 30, 210, 836);
         check(Math.abs(zoom-1.5f) < .001f && sy == -45, "单指固定，另一指拉开");
         g.cancel();
+    }
+
+    private void flick(int stepMs, int release) {
+        g.down(0,20,120,0);
+        g.down(1,100,120,4);
+        for (int i = 1; i <= 4; i++)
+            g.pair(0,20+i*4,120-i*12,100+i*4,120-i*12,4+i*stepMs);
+        g.pair(0,36,72,116,72,release-4);
+        g.up(1,116,72,release-4);
+        check(!g.flinging(), "单指尚未离开");
+        g.up(0,36,72,release);
+    }
+
+    private int coast(int interval) {
+        flick(16,80);
+        check(sx == 32 && sy == -96 && g.flinging(), "双指快速滑动后启动惯性");
+        int first = 0;
+        for (int t = interval; t <= 1000; t += interval) {
+            int prev = sy;
+            boolean running = g.coast(80+t);
+            check(sy <= prev, "滑行保持方向");
+            if (t == interval) first = prev-sy;
+            if (t >= 160) check(prev-sy < first, "滑行自然减速");
+            if (!running) break;
+        }
+        check(!g.flinging() && sy < -200 && sy > -700 && sx > 64 && buttons.isEmpty(), "滑行自行停止");
+        return sy;
+    }
+
+    private void stopScroll() {
+        flick(16,80);
+        g.coast(96);
+        int stop = sy;
+        g.down(0,20,120,100);
+        g.up(0,20,120,140);
+        check(!g.coast(144) && sy == stop && buttons.isEmpty(), "轻触刹车不点击");
+        g.down(0,20,120,180);
+        g.up(0,20,120,200);
+        check(buttons.equals("10"), "再次轻触恢复点击");
+        flick(16,80);
+        g.cancel();
+        check(!g.coast(96), "取消手势后不能续滚");
+        flick(16,80);
+        stop = sy;
+        check(!g.coast(280) && sy == stop, "卡顿后不补滚");
+        flick(16,240);
+        check(!g.flinging(), "按住再抬起不惯性滚动");
+        flick(80,340);
+        check(!g.flinging(), "慢速滚动时精准停止");
     }
 
     private void drag() {
@@ -110,6 +159,8 @@ public final class GestureTest implements Gesture.Sink {
         new GestureTest().twoFingers();
         new GestureTest().drag();
         new GestureTest().scaling();
+        new GestureTest().stopScroll();
+        check(Math.abs(new GestureTest().coast(8)-new GestureTest().coast(16)) <= 1, "滑行距离不依赖刷新率");
         System.out.println("GestureTest PASS");
     }
 }

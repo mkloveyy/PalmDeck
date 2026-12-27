@@ -52,11 +52,15 @@ enum CaptureSourceTest {
         precondition(!hit([row(5, 100, window.offsetBy(dx: 1, dy: 0))]))
         precondition(hit([row(6, 100, CGRect(x: 30, y: 200, width: 40, height: 120)), target]))
 
-        let capture = Desktop.configuration(size: window.size, pixelScale: 2, hd: true)
+        let capture = Desktop.configuration(size: window.size, pixelScale: 2, profile: VideoProfile(hd: true, h264: false))
         precondition(capture.width == 2400 && capture.height == 1800 && capture.ignoreShadowsSingleWindow)
         precondition(capture.ignoreGlobalClipSingleWindow && !capture.preservesAspectRatio)
-        let config = Desktop.configuration(size: secondary.size, pixelScale: 2, hd: false)
+        let config = Desktop.configuration(size: secondary.size, pixelScale: 2, profile: VideoProfile(hd: false, h264: false))
         precondition(config.width == 1600 && config.height == 900)
+        precondition(capture.minimumFrameInterval.timescale == 15 && config.minimumFrameInterval.timescale == 20)
+        let video = Desktop.configuration(size: CGSize(width: 2689, height: 1341), pixelScale: 2,
+                                          profile: VideoProfile(hd: true, h264: true))
+        precondition(video.width == 2560 && video.height.isMultiple(of: 2) && video.minimumFrameInterval.timescale == 30)
         precondition(Desktop.shortcutFlags(key: 8, flags: 1) == .maskCommand)
         precondition(Desktop.shortcutFlags(key: 123, flags: 14) == [.maskAlternate, .maskControl, .maskShift])
         precondition(Desktop.shortcutFlags(key: 31, flags: 16) == nil)

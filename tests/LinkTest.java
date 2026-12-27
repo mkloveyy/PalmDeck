@@ -60,6 +60,18 @@ public final class LinkTest extends Socket implements Link.Listener {
     public void closed(String reason) { callbacks.add(reason); }
     public void interrupted(String reason) { callbacks.add("retry " + reason); }
     public void extended() { callbacks.add("extended"); }
+    @Override public void features() { callbacks.add("features"); }
+    @Override public void quality(int mode) { callbacks.add("mode " + mode); }
+    @Override public void editor(int action) {
+        if (action < 2) Link.Listener.super.editor(action);
+        else callbacks.add("editor " + action);
+    }
+    @Override public void avc(byte[] au, int width, int height, boolean key) {
+        check(width == 2560 && height == 1440);
+        check(Arrays.equals(au, new byte[]{0,0,0,1,(byte)(key ? 0x65 : 0x41)}));
+        callbacks.add("avc " + key);
+    }
+    @Override public void clipboard(String text) { callbacks.add("clipboard " + text); }
     public void stats(String value) { stats.add(value); }
     public void sources(int[] kinds, long[] ids, String[] names) {
         check(Arrays.equals(kinds, new int[]{1, 2}));
@@ -231,6 +243,12 @@ public final class LinkTest extends Socket implements Link.Listener {
         host.flush();
         check("extended".equals(event()));
         check("input true".equals(event()) && "input false".equals(event()));
+        expect(4, 252);
+        // 0.4 Mac 忽略最后的探测。未协商时不允许发送 0.5 指令。
+        client.codec(true);
+        client.quality(2);
+        client.requestClipboard();
+        check(!client.sendClipboard("test"));
         client.sources();
         expect(11);
         host.write(new byte[]{10, 0, 2, 1, 0, 0, 0, 7});
@@ -284,9 +302,100 @@ public final class LinkTest extends Socket implements Link.Listener {
         check(event().startsWith("retry "));
     }
 
+    private void acceptFeatures() throws Exception {
+        hello();
+        accept();
+        host.write(new byte[]{9,18,1,19,2});
+        host.flush();
+        check("extended".equals(event()) && "features".equals(event()) && "mode 2".equals(event()));
+        expect(4,252);
+    }
+
+    private void featuresSession() throws Exception {
+        acceptFeatures();
+        client.quality(3);
+        client.quality(-1);
+        for (int mode = 0; mode <= 2; mode++) {
+            client.quality(mode);
+            expect(10,mode);
+            host.writeByte(19);
+            host.writeByte(mode);
+            host.flush();
+            check(("mode " + mode).equals(event()));
+        }
+        client.pointer(0,0,1);
+        client.pointer(0,0,0);
+        expect(1,0,0,0,0,1);
+        expect(20,0,0,0,0,0,0,1);
+        client.pointer(0,0,1);
+        client.pointer(0,0,0);
+        expect(1,0,0,0,0,1);
+        expect(20,0,0,0,0,0,0,2);
+        // 第一次点击的回报晚到，不应盖掉第二次点击。
+        host.write(new byte[]{2,0,0,1, 2,2,0,2, 2,3,0,2, 2,0,0,2});
+        host.flush();
+        check("editor 2".equals(event()) && "editor 3".equals(event()) && "focus false".equals(event()));
+        client.codec(true);
+        expect(18,1);
+        client.video(false);
+        client.video(true);
+        expect(5,3);
+        expect(5,1);
+        host.write(new byte[]{20,10,0,5,-96,0,0,0,0,5,0,0,0,1,0x41,22});
+        host.flush();
+        expect(7);
+        for (int key : new int[]{1,0,0}) {
+            host.write(new byte[]{20,10,0,5,-96,(byte)key,0,0,0,5,0,0,0,1,(byte)(key == 1 ? 0x65 : 0x41)});
+            host.flush();
+            check(("avc " + (key == 1)).equals(event()));
+            expect(7);
+        }
+        client.codec(false);
+        expect(18,0);
+        // 回退时丢弃在途 AVC 帧，但仍须应答，保证下一张 JPEG 不被限流。
+        host.write(new byte[]{20,10,0,5,-96,0,0,0,0,5,0,0,0,1,0x41,1,0,0,0,3,11,12,13});
+        host.flush();
+        check("frame".equals(event()));
+        expect(7);
+        expect(4,51);
+        expect(7);
+
+        String limit = "中".repeat(10920) + "📎📎";
+        check(!client.sendClipboard("") && !client.sendClipboard(limit + "a"));
+        check(client.sendClipboard(limit));
+        byte[] packet = packets.poll(2, TimeUnit.SECONDS);
+        check(packet != null && packet.length == 32771 && packet[0] == 19 && packet[1] == -128 && packet[2] == 0);
+        check(limit.equals(new String(packet,3,32768,StandardCharsets.UTF_8)));
+        client.requestClipboard();
+        client.requestClipboard();
+        expect(19,0,0);
+        host.writeByte(21);
+        utf8(limit);
+        host.flush();
+        check(("clipboard " + limit).equals(event()));
+        client.requestClipboard();
+        expect(19,0,0);
+        host.write(new byte[]{21,0,0,21,0,1,65});
+        host.flush();
+        check("clipboard ".equals(event()));
+        check(event().contains("版本")); // 未请求的响应不能覆盖剪贴板。
+        check(callbacks.isEmpty());
+    }
+
     private void protocolError(int... bytes) throws Exception {
         hello();
         accept();
+        malformed(bytes);
+    }
+    private void featureError(int... bytes) throws Exception {
+        acceptFeatures();
+        if (bytes[0] == 21) {
+            client.requestClipboard();
+            expect(19,0,0);
+        }
+        malformed(bytes);
+    }
+    private void malformed(int... bytes) throws Exception {
         for (int b : bytes) host.writeByte(b);
         host.flush();
         if (bytes[0] == 9) check("extended".equals(event()));
@@ -326,6 +435,7 @@ public final class LinkTest extends Socket implements Link.Listener {
                 host.writeByte(9);
                 host.flush();
                 check("extended".equals(event()));
+                expect(4,252);
                 client.sources();
                 expect(11);
                 client.resumePad();
@@ -375,6 +485,7 @@ public final class LinkTest extends Socket implements Link.Listener {
         new LinkTest().reconnect(true, true);
         new LinkTest().reconnect(false, true);
         new LinkTest().extendedSession();
+        new LinkTest().featuresSession();
         new LinkTest().protocolError(13, 1); // 扩展未协商
         new LinkTest().protocolError(9, 10, 0, 129); // 来源过多
         new LinkTest().protocolError(9, 10, 0, 1, 2, 0, 0, 0, 1, 2, 1); // 名称过长
@@ -382,6 +493,18 @@ public final class LinkTest extends Socket implements Link.Listener {
         new LinkTest().protocolError(9, 12, 64, 4); // PCM 过长
         new LinkTest().protocolError(9, 13, 2); // 非布尔
         new LinkTest().protocolError(9, 254); // 未知消息
+        new LinkTest().protocolError(9,2,2); // 0.4 不能发送新焦点动作
+        new LinkTest().protocolError(9,18,0); // 非法的功能协商版本
+        new LinkTest().protocolError(9,19,2); // 未确认自动画质
+        new LinkTest().featureError(18,1); // 重复协商
+        new LinkTest().featureError(2,4);
+        new LinkTest().featureError(19,3);
+        new LinkTest().featureError(20,10,2,5,0,1,0,0,0,1); // 宽度超限
+        new LinkTest().featureError(20,10,0,5,1,1,0,0,0,1); // 高度为奇数
+        new LinkTest().featureError(20,10,0,5,0,2); // 非法关键帧标志
+        new LinkTest().featureError(20,10,0,5,0,1,0,96,0,1); // 超过 6 MiB
+        new LinkTest().featureError(21,128,1); // 超过 32 KiB
+        new LinkTest().featureError(21,0,1,255); // 不是 UTF-8
         new LinkTest().success();
         LinkTest refused = new LinkTest();
         refused.hello();
@@ -403,6 +526,6 @@ public final class LinkTest extends Socket implements Link.Listener {
         LinkTest invalid = new LinkTest();
         invalid.client.connect("00xxx000");
         check(invalid.event().contains("配对") && !invalid.configured);
-        System.out.println("PASS Link: addresses, source check, pairing, registration, reconnect, key retry, revocation, window, quality, drag order, scroll, UTF-8, video, focus, ACK, heartbeat, source switch, shortcuts, PCM, caret, input only, fps/Mbps/RTT, protocol errors, retry, close");
+        System.out.println("PASS Link: addresses, source check, pairing, registration, reconnect, key retry, revocation, window, quality, drag order, scroll, UTF-8, video, focus, ACK, heartbeat, source switch, shortcuts, PCM, caret, input only, fps/Mbps/RTT, adaptive quality, AVC, editor clicks, clipboard, protocol errors, retry, close");
     }
 }

@@ -2,6 +2,8 @@ package dev.palmdeck;
 
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.graphics.*;
 import android.os.Handler;
 import android.os.SystemClock;
@@ -334,6 +336,40 @@ public class WorkspaceTest {
         callbacks.stats(stats);
         assertEquals("",field(Pad.class,"metrics").get(pad));
         assertTrue(packets.isEmpty());
+    }
+
+    @Test public void clipboardIsExplicitAndSessionBound() throws Exception {
+        ClipboardManager local = activity.getSystemService(ClipboardManager.class);
+        local.setPrimaryClip(ClipData.newPlainText("Test","手机中文"));
+        field(Link.class,"features").setBoolean(link,true);
+        callbacks.features();
+        callbacks.quality(2);
+        assertEquals(18,packets.removeFirst()[0]);
+        callbacks.clipboard("未经请求");
+        assertEquals("手机中文",local.getPrimaryClip().getItemAt(0).getText());
+        activity.showTools();
+        click("剪贴板");
+        assertNull(find(root,"从手机复制到 Mac"));
+        assertTrue(packets.isEmpty());
+        field(callbacks.getClass(),"pairedSession").setBoolean(callbacks,true);
+        capture("tools-050");
+        click("剪贴板");
+        capture("clipboard");
+        click("从手机复制到 Mac");
+        byte[] data = packets.removeFirst();
+        assertEquals(19,data[0]);
+        assertEquals("手机中文",new String(data,3,data.length-3,java.nio.charset.StandardCharsets.UTF_8));
+        activity.showTools();
+        click("剪贴板");
+        click("从 Mac 复制到手机");
+        assertArrayEquals(new byte[]{19,0,0},packets.removeFirst());
+        callbacks.clipboard("Mac 文字");
+        callbacks.clipboard("重复响应");
+        assertEquals("Mac 文字",local.getPrimaryClip().getItemAt(0).getText());
+        activity.showTools();
+        click("剪贴板");
+        click("从手机复制到 Mac");
+        assertTrue("敏感内容不再回传",packets.isEmpty());
     }
 
     @Test public void rotateMenuAndIgnoreLateSourceList() throws Exception {

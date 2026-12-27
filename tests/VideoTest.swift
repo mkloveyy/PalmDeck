@@ -1,0 +1,65 @@
+import Foundation
+import VideoToolbox
+
+// 只编码测试生成的像素，不打开屏幕采集或访问真实桌面。
+@main
+enum VideoTest {
+    static func main() throws {
+        var network = VideoAdaptation()
+        func sample(_ seconds: TimeInterval, _ now: Int) -> Bool {
+            network.acknowledge(seconds, now: Double(now))
+        }
+        precondition(!sample(0.8, 0) && !sample(0.05, 0) && !sample(0.2, 0) && !sample(0.25, 0))
+        precondition(sample(0.25, 0) && network.level == 2)
+        for _ in 0..<60 { precondition(!sample(0.05, 1)) }
+        for t in [2, 4] {
+            precondition(!sample(0.4, t) && !sample(0.4, t) && sample(0.4, t))
+        }
+        let low = VideoProfile(hd: true, h264: true, automatic: network)
+        precondition(low.longest == 1280 && low.fps == 12)
+        for _ in 0..<60 { precondition(!sample(0.5, 6)) }
+        for t in [7, 9, 11] {
+            for _ in 0..<29 { precondition(!sample(0.05, t)) }
+            precondition(sample(0.05, t))
+        }
+        let high = VideoProfile(hd: true, h264: true, automatic: network)
+        precondition(high.longest == 2560 && high.fps == 30 && high.bitrate > low.bitrate)
+        precondition(VideoProfile(hd: false, h264: true).longest == 1600)
+        precondition(VideoEncoder(width: 123, height: 456, profile: high) == nil)
+        precondition(VideoEncoder(width: 320, height: 240, profile: VideoProfile(hd: true, h264: false)) == nil)
+
+        let idr = Data([0,0,0,2,6,42,0,0,0,2,0x65,88])
+        let result = VideoEncoder.annexB(idr, header: 4) { Data([$0 == 0 ? 0x67 : 0x68]) }
+        precondition(result?.key == true && result?.data == Data([0,0,0,1,0x67,0,0,0,1,0x68,0,0,0,1,6,42,0,0,0,1,0x65,88]))
+        let predicted = VideoEncoder.annexB(Data([0,2,0x41,97]), header: 2) { _ in nil }
+        precondition(predicted?.key == false && predicted?.data == Data([0,0,0,1,0x41,97]))
+        for bad in [Data(), Data([0,0]), Data([0,0,0,0]), Data([0,0,0,2,0x41]), Data([0,0,0,1,6]), idr] {
+            precondition(VideoEncoder.annexB(bad, header: 4) { _ in nil } == nil)
+        }
+        print("自适应降档与恢复、手动档、H.264 Annex-B 和异常输入测试通过")
+
+        let w = 640, h = 360
+        guard let encoder = VideoEncoder(width: w, height: h, profile: high) else {
+            print("无可用 H.264 硬件编码器，跳过硬件合成测试")
+            return
+        }
+        var stream = Data()
+        for index in 0..<4 {
+            var buffer: CVPixelBuffer?
+            let props = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+            precondition(CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, props, &buffer) == noErr)
+            let pixels = buffer!
+            CVPixelBufferLockBaseAddress(pixels, [])
+            memset(CVPixelBufferGetBaseAddress(pixels)!, 32 + Int32(index * 5), CVPixelBufferGetDataSize(pixels))
+            CVPixelBufferUnlockBaseAddress(pixels, [])
+            guard let packet = encoder.encode(pixels) else { fatalError("硬件编码失败") }
+            if index == 0 { precondition(packet.key) }
+            if packet.key { precondition(packet.data.starts(with: [0,0,0,1]) && packet.data[4] & 31 == 7) }
+            stream.append(packet.data)
+        }
+        if let path = CommandLine.arguments.dropFirst().first {
+            try stream.write(to: URL(fileURLWithPath: path))
+        }
+        print("VideoToolbox 硬件 H.264 合成帧编码通过")
+    }
+}

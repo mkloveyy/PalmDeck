@@ -8,11 +8,27 @@ Control your Mac from an Android phone over Tailscale. In landscape, the whole s
 
 *The demo and setup screenshots below show PalmDeck 0.3.x. The demo uses a simulated Mac desktop to illustrate gestures. Its timing does not measure network latency.*
 
-## Upgrading
+## Try 0.5.0 from source
+
+The downloads above are **Android 0.4.2 and Mac 0.4.1**. To try all seven changes below, [build both apps from source](#build-and-test). You can still connect to a 0.4.x device using JPEG. Keep your existing signing keys, addresses and app data to preserve pairings.
+
+**If you installed the published APK**, use a separate test device for a build signed with your own key. Android blocks updates signed with a different key, and uninstalling PalmDeck erases your saved pairings.
+
+| Feature | How to try it |
+| --- | --- |
+| H.264 video | On Android 10 or later, PalmDeck tries hardware H.264 when both devices support it. HD can reach 30 fps at up to 2560 pixels on the long edge. Android 9 uses JPEG, which also serves as the fallback if hardware encoding or decoding fails. |
+| Automatic quality | A 0.5.0 session starts in **自动**. PalmDeck adjusts resolution and frame rate as frame delivery slows down or recovers. Tap the quality button to cycle through **高清** (HD), **流畅** (Smooth) and **自动** (Auto). |
+| Text clipboard | On the Mac, enable **允许已配对手机手动传输剪贴板文字** for the remembered phone. Reconnect without a code, then tap **••• → 剪贴板** and choose a direction. Each transfer replaces the destination clipboard with up to 32 KB of plain text. Nothing syncs automatically. Check for sensitive text first. |
+| Multiple Macs | Open **我的 Mac** on the phone to add or switch Macs. Tap **管理** to rename or remove one. Pair each additional Mac separately. Removing a Mac from the list leaves its authorization in place. |
+| Momentum scrolling | Flick with two fingers and lift them to keep scrolling. Tap the trackpad to stop without clicking. |
+| Keyboard | Tap a supported text field again to reopen the keyboard, even if it still has focus. Clicking a recognized Send button on the Mac dismisses the phone keyboard. Use the keyboard icon for password fields or apps that don't expose their controls to macOS Accessibility. |
+| Update checks | Tap **检查更新** on the disconnected phone or open **更新** on the Mac to check GitHub releases. Daily checks are off by default on both devices. Downloads and installation require confirmation. Stop sharing before installing on the Mac, then start sharing again after PalmDeck restarts. |
+
+## Upgrading to the published release
 
 **For v0.4.2, update only Android.** The Mac app remains at 0.4.1. Toggle **允许截屏** on the paired screen or in the ••• session menu. The phone remembers your choice. Screenshots are blocked by default. Enabling them can also expose the remote view in screen recordings and casts.
 
-Send on the Android keyboard sends one Return to the Mac and dismisses the keyboard. Repeated focus reports no longer reopen it. If the editor stays focused, tap the keyboard icon to type again.
+In Android 0.4.2, Send on the keyboard sends one Return to the Mac and dismisses the keyboard. Repeated focus reports no longer reopen it. If the editor stays focused, tap the keyboard icon to type again.
 
 **Window scrolling on Mac 0.4.1.** If the Mac pointer is outside a newly selected window, the phone starts its pointer in the center so you can scroll immediately. Move it to a sidebar or another scrollable area to scroll there.
 
@@ -73,7 +89,7 @@ Tap **•••** on the phone while viewing the Mac.
 
 **What if the network drops?** A remembered phone in the foreground retries after delays of 1, 2, 4 and 8 seconds. If it cannot confirm the previous window or secondary display, it stops instead of switching to the main display. Leaving the app without picture-in-picture ends the session. Tap **连接 Mac** to reconnect manually.
 
-**Can I reduce lag?** Tap **高清** to switch from HD (up to 2560 pixels on the long edge at 15 fps) to **流畅** (up to 1600 pixels at 20 fps). Actual frame rates vary. Tap the mode button in the top right to stop screen capture and use only the trackpad and keyboard.
+**Can I reduce lag?** In the 0.4.x release, tap **高清** to switch from HD (up to 2560 pixels on the long edge at 15 fps) to **流畅** (up to 1600 pixels at 20 fps). With 0.5.0 on both devices, try **自动** first. Actual frame rates vary. Tap the mode button in the top right to stop screen capture and use only the trackpad and keyboard.
 
 **Is zooming the same as sharing one window?** **放大窗口** magnifies part of the current picture on your phone. To capture a single window, use **窗口与显示器**. If another window blocks clicks, bring the target window to the front on your Mac.
 
@@ -84,7 +100,7 @@ Tap **•••** on the phone while viewing the Mac.
 ## Stop sharing and revoke access
 
 - Closing the Mac window leaves PalmDeck running in the menu bar. To stop listening and keep the pairing, click **停止共享** or press ⌘Q on the Mac. To remove a lost phone, click **取消授权并停止** while sharing or **取消授权** when stopped.
-- The Mac remembers one phone's public key. The phone signs a fresh challenge with its private key in Android Keystore. PalmDeck discards the pairing code. Anyone who can unlock a remembered phone may be able to connect without another fingerprint check.
+- Each Mac remembers one phone's public key. The phone signs a fresh challenge with its private key in Android Keystore. PalmDeck discards the pairing code. Anyone who can unlock a remembered phone may be able to connect without another fingerprint check. If you lose the phone, revoke access on each paired Mac.
 - PalmDeck requires two distinct IPv4 addresses in `100.64.0.0/10`. The Mac listens on TCP port `48271` at the configured address and accepts only the configured phone address. An IP address alone cannot prove identity.
 - PalmDeck relies on Tailscale for transport encryption. It has no additional TLS layer or independent check of the Mac's identity. Verify the target device, [restrict access in Tailscale](https://tailscale.com/docs/features/access-control/acls) and never forward this port to the public internet.
 
@@ -107,14 +123,14 @@ On a Mac, install Xcode Command Line Tools, JDK 21 and Gradle (tested with 9.2.1
 ./build.sh --init-key  # First build only. Use ./build.sh for subsequent builds.
 ./build-mac.sh         # Build and sign the universal Mac app.
 ./tests/run.sh         # Download test dependencies on the first run.
-./package.sh           # Write both packages and SHA256SUMS to build/release/0.4.1/.
+./package.sh           # Write both packages and SHA256SUMS to build/release/0.5.0/.
 ```
 
 Back up `.tools/signing/` privately. Android requires [the same signing key](https://developer.android.com/studio/publish/app-signing) for in-place updates. An APK signed with your own key cannot replace the release APK.
 
 The Mac build uses an ad hoc signature by default. To reuse a signing identity, set `PALMDECK_SIGN_IDENTITY` to the fingerprint of an unlocked signing certificate available to `codesign`. A 40-digit hexadecimal fingerprint in `.tools/signing/mac.sha1` takes precedence.
 
-Tests cover gestures, address checks, pairing migration, code-free reconnection, idle sleep prevention and the Android UI. Protocol tests use a simulated desktop over loopback and leave your real screen and pointer alone.
+Tests cover gestures, keyboard focus, saved Macs, pairing migration, code-free reconnection, video quality, clipboard permissions, update checks and the Android UI. Protocol tests use a simulated desktop over loopback and leave your real screen and pointer alone.
 
 ## License
 

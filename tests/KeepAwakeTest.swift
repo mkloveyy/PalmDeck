@@ -15,6 +15,7 @@ final class Server {
     var running = false
     var inputOnly = false
     var allowSystemSound = false
+    var allowClipboard = false
     var status: ((String, String?, Bool) -> Void)?
     init(defaults: UserDefaults) { device = defaults.data(forKey: "testDevice") }
     func start(local: String? = nil, peer: String? = nil) { running = true }
@@ -66,6 +67,8 @@ struct KeepAwakeTest {
         server.status?("临时连接", nil, true)
         host.allowSystemSound = true
         precondition(server.allowSystemSound)
+        host.allowClipboard = true
+        precondition(!server.allowClipboard, "未配对的手机不可访问剪贴板")
         server.status?("等待配对", "12345678", false)
         precondition(!server.allowSystemSound && !host.allowSystemSound, "临时连接的许可不能留给下一台手机")
         host.resumeOnWake = true
@@ -110,6 +113,7 @@ struct KeepAwakeTest {
             host.keepAwake = false
             host.resumeOnWake = true
             host.allowSystemSound = true
+            host.allowClipboard = true
             host.savePreferences()
             host.willSleep()
             precondition(!host.active && host.pendingWake && !server.allowSystemSound)
@@ -121,9 +125,11 @@ struct KeepAwakeTest {
         precondition(host.pendingWake && !host.active, "需等待当前会话及隧道就绪")
         host.resumeIfReady(now: Date(), sessionReady: true, addressReady: true)
         precondition(host.active && host.resumeOnWake && !host.keepAwake && server.allowSystemSound)
+        precondition(server.allowClipboard, "唤醒时为同一手机恢复剪贴板许可")
         host.stop()
         let relaunched = Host(defaults: defaults)
         precondition(!relaunched.active && !relaunched.server.allowSystemSound && !relaunched.pendingWake)
+        precondition(relaunched.allowClipboard && !relaunched.server.allowClipboard, "未共享时保留偏好但不开放剪贴板")
         precondition(relaunched.allowSystemSound && relaunched.resumeOnWake, "同一手机重启后应记住偏好，不自动共享")
         relaunched.inputOnly = true
         relaunched.toggle()
@@ -132,9 +138,11 @@ struct KeepAwakeTest {
         relaunched.inputOnly = false
         relaunched.toggle()
         precondition(relaunched.server.allowSystemSound)
+        precondition(relaunched.server.allowClipboard)
         relaunched.server.temporarySession = true
         relaunched.server.status?("配对码连接", nil, true)
         precondition(!relaunched.server.allowSystemSound && !relaunched.resumeOnWake && !relaunched.canRemember)
+        precondition(!relaunched.server.allowClipboard && !relaunched.allowClipboard, "临时配对码不能借用剪贴板权限")
         relaunched.savePreferences()
         relaunched.resumeOnWake = true
         relaunched.willSleep()
@@ -143,17 +151,23 @@ struct KeepAwakeTest {
         relaunched.toggle()
         relaunched.server.status?("等待连接", "12345678", false)
         precondition(relaunched.server.allowSystemSound && relaunched.resumeOnWake)
+        precondition(relaunched.server.allowClipboard)
+        relaunched.allowClipboard = false
+        precondition(!relaunched.server.allowClipboard, "撤销剪贴板许可立即生效")
         relaunched.allowSystemSound = false
         relaunched.resumeOnWake = false
         relaunched.savePreferences()
         relaunched.stop()
         let disabled = Host(defaults: defaults)
+        precondition(!disabled.allowClipboard)
         precondition(!disabled.allowSystemSound && !disabled.resumeOnWake, "手动关闭后保持关闭")
         relaunched.allowSystemSound = true
+        relaunched.allowClipboard = true
         relaunched.resumeOnWake = true
         relaunched.savePreferences()
         defaults.set(Data([2]), forKey: "testDevice")
         let replaced = Host(defaults: defaults)
+        precondition(!replaced.allowClipboard)
         precondition(!replaced.allowSystemSound && !replaced.resumeOnWake, "新配对不继承旧许可")
         defaults.set(server.device, forKey: "testDevice")
         suspendSharing()
@@ -171,6 +185,7 @@ struct KeepAwakeTest {
         screenGranted = true
         suspendSharing()
         host.forget()
+        precondition(!host.allowClipboard && !server.allowClipboard)
         host.resumeIfReady(now: Date(), sessionReady: true, addressReady: true)
         precondition(!host.trusted && !host.active && !host.pendingWake)
         precondition(defaults.object(forKey: "phonePreferences") == nil && !host.allowSystemSound && !host.resumeOnWake)

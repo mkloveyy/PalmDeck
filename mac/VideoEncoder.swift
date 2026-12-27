@@ -1,0 +1,145 @@
+import Foundation
+import VideoToolbox
+
+// 画面 ACK 反映网络传输和排队耗时。降档快、恢复慢，避免网络抖动导致频繁重建解码器。
+struct VideoAdaptation {
+    private(set) var level = 3
+    private var slow = 0
+    private var fast = 0
+    private var changedAt: TimeInterval = -.infinity
+
+    mutating func acknowledge(_ elapsed: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard elapsed > 0, elapsed.isFinite, now - changedAt >= 2 else { return false }
+        slow = elapsed >= 0.18 ? slow + 1 : 0
+        fast = elapsed <= 0.08 ? fast + 1 : 0
+        if slow >= 3 && level > 0 { level -= 1 }
+        else if fast >= 30 && level < 3 { level += 1 }
+        else { return false }
+        changedAt = now
+        slow = 0
+        fast = 0
+        return true
+    }
+}
+
+struct VideoProfile: Equatable {
+    let hd: Bool
+    let h264: Bool
+    let longest: CGFloat
+    let fps: Int32
+    let bitrate: Int
+    let jpegQuality: Double
+
+    init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil) {
+        self.hd = hd
+        self.h264 = h264
+        let level = automatic?.level ?? (hd ? 3 : 1)
+        longest = [1280, 1600, 1920, 2560][level]
+        fps = (h264 ? [12, 20, 24, 30] : [12, 20, 16, 15])[level]
+        bitrate = [1_200_000, 2_500_000, 4_000_000, 7_000_000][level]
+        jpegQuality = [0.50, 0.60, 0.72, 0.83][level]
+    }
+}
+
+// 每条采集流、每次分辨率或质量变更使用独立的预测帧链。仅在采集队列上调用。
+final class VideoEncoder {
+    private let session: VTCompressionSession
+    private let duration: CMTime
+    private var first = true
+
+    init?(width: Int, height: Int, profile: VideoProfile) {
+        guard profile.h264, (2...2560).contains(width), (2...2560).contains(height),
+              width.isMultiple(of: 2), height.isMultiple(of: 2) else { return nil }
+        var encoder: VTCompressionSession?
+        let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary
+        guard VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
+                                         codecType: kCMVideoCodecType_H264, encoderSpecification: spec,
+                                         imageBufferAttributes: nil, compressedDataAllocator: nil,
+                                         outputCallback: nil, refcon: nil, compressionSessionOut: &encoder) == noErr,
+              let encoder else { return nil }
+        let options: [CFString: Any] = [
+            kVTCompressionPropertyKey_RealTime: true,
+            kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_Baseline_AutoLevel,
+            kVTCompressionPropertyKey_AllowFrameReordering: false,
+            kVTCompressionPropertyKey_ExpectedFrameRate: profile.fps,
+            kVTCompressionPropertyKey_MaxKeyFrameInterval: profile.fps * 2,
+            kVTCompressionPropertyKey_AverageBitRate: profile.bitrate
+        ]
+        guard VTSessionSetProperties(encoder, propertyDictionary: options as CFDictionary) == noErr,
+              VTCompressionSessionPrepareToEncodeFrames(encoder) == noErr else {
+            VTCompressionSessionInvalidate(encoder)
+            return nil
+        }
+        session = encoder
+        duration = CMTime(value: 1, timescale: profile.fps)
+    }
+
+    deinit { VTCompressionSessionInvalidate(session) }
+
+    private final class Output { var sample: CMSampleBuffer? }
+
+    func encode(_ pixels: CVPixelBuffer) -> (data: Data, key: Bool)? {
+        let output = Output()
+        let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixels,
+            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), duration: duration,
+            frameProperties: nil, infoFlagsOut: nil) { status, flags, sample in
+                if status == noErr && !flags.contains(.frameDropped) { output.sample = sample }
+            }
+        // 串行等这一帧返回，避免编码器囤积过期画面。这里不占用 UI 或网络队列。
+        guard status == noErr, VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) == noErr,
+              let sample = output.sample, let block = sample.dataBuffer, let format = sample.formatDescription,
+              (1...6 * 1024 * 1024).contains(CMBlockBufferGetDataLength(block)) else { return nil }
+        var avcc = Data(count: CMBlockBufferGetDataLength(block))
+        guard avcc.withUnsafeMutableBytes({ bytes in
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes.count, destination: bytes.baseAddress!)
+        }) == noErr else { return nil }
+        var header: Int32 = 0
+        var count = 0
+        guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: 0,
+            parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+            parameterSetCountOut: &count, nalUnitHeaderLengthOut: &header) == noErr, count >= 2,
+              let frame = Self.annexB(avcc, header: Int(header), parameter: { index in
+                  var ptr: UnsafePointer<UInt8>?
+                  var size = 0
+                  guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: index,
+                    parameterSetPointerOut: &ptr, parameterSetSizeOut: &size,
+                    parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
+                        let ptr, (1...65535).contains(size) else { return nil }
+                  return Data(bytes: ptr, count: size)
+              }), !first || frame.key else { return nil }
+        first = false
+        return frame
+    }
+
+    // VideoToolbox 给出 AVCC 长度前缀。每个 IDR 自带 SPS、PPS，可独立重建 Android 解码器。
+    static func annexB(_ avcc: Data, header: Int, parameter: (Int) -> Data?) -> (data: Data, key: Bool)? {
+        guard header == 4 || header == 2 || header == 1 else { return nil }
+        let start: [UInt8] = [0, 0, 0, 1]
+        var result = Data(), key = false, picture = false
+        var offset = avcc.startIndex
+        while offset < avcc.endIndex {
+            guard avcc.endIndex - offset >= header else { return nil }
+            let size = avcc[offset..<(offset + header)].reduce(0) { ($0 << 8) | Int($1) }
+            offset += header
+            guard size > 0, size <= avcc.endIndex - offset else { return nil }
+            let type = avcc[offset] & 31
+            key = key || type == 5
+            picture = picture || type == 1 || type == 5
+            result.append(contentsOf: start)
+            result.append(avcc[offset..<(offset + size)])
+            offset += size
+        }
+        if key {
+            guard let sps = parameter(0), let pps = parameter(1),
+                  let s = sps.first, s & 31 == 7, let p = pps.first, p & 31 == 8 else { return nil }
+            var prefix = Data(start)
+            prefix.append(sps)
+            prefix.append(contentsOf: start)
+            prefix.append(pps)
+            prefix.append(result)
+            result = prefix
+        }
+        guard picture, result.count <= 6 * 1024 * 1024 else { return nil }
+        return (result, key)
+    }
+}

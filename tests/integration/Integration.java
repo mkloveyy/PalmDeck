@@ -73,6 +73,15 @@ public final class Integration implements Link.Listener {
     @Override public void interrupted(String reason) { events.add("interrupted"); }
     @Override public void capabilities() { events.add("capabilities"); }
     @Override public void extended() { events.add("extended"); }
+    @Override public void features() { events.add("features"); }
+    @Override public void editor(int action) { events.add("editor=" + action); }
+    @Override public void quality(int mode) { events.add("mode=" + mode); }
+    @Override public void clipboard(String text) { events.add("clipboard=" + text); }
+    @Override public void avc(byte[] au, int width, int height, boolean key) {
+        boolean valid = width == 1920 && height == 1080 &&
+                Arrays.equals(au, new byte[]{0,0,0,1,(byte)(key ? 0x65 : 0x41)});
+        events.add(valid ? "avc=" + key : "bad avc");
+    }
     @Override public void inputOnly(boolean only) { events.add("only=" + only); }
     @Override public void soundState(boolean enabled) { events.add("audio=" + enabled); }
     @Override public void audio(byte[] pcm) {
@@ -122,14 +131,22 @@ public final class Integration implements Link.Listener {
     private void ready(boolean registering) throws InterruptedException {
         expect("connected");
         // 图像和能力协商来自不同的异步处理，允许二者交错。
-        expectAll("frame", "frame", "capabilities", "hd=true", "extended");
-        if (registering) expect("remembered=true");
+        if (registering) expectAll("frame", "frame", "capabilities", "hd=true", "extended",
+                "features", "mode=2", "remembered=true");
+        else expectAll("frame", "frame", "capabilities", "hd=true", "extended", "features", "mode=2");
     }
 
-    private void switchSource(Link link, int kind, long id) throws InterruptedException {
+    private void deniedClipboard(Link link) throws InterruptedException {
+        link.requestClipboard();
+        expectAll("clipboard=", "notice");
+        if (!link.sendClipboard("拒绝写入")) throw new AssertionError("剪贴板请求未发送");
+        expect("notice");
+    }
+
+    private void switchSource(Link link, int kind, long id, String firstFrame) throws InterruptedException {
         link.selectSource(kind, id);
         expect("changed");
-        expect("frame");
+        expect(firstFrame);
         // 即使图片已送达，确认前的键盘输入也不能落在新来源。
         link.key(51);
         if (kind == 2) link.scroll(0, 8);
@@ -160,8 +177,8 @@ public final class Integration implements Link.Listener {
         }
     }
 
-    // 0.3 客户端只发旧探测。任何未协商的新标签都会破坏以下读取。
-    private void legacy(String pin) throws IOException {
+    // 0.3 和 0.4 客户端只发各自的旧探测。任何未协商的新标签都会破坏以下读取。
+    private void legacy(String pin, boolean extended) throws IOException {
         try (Socket socket = new Socket("127.0.0.1", port)) {
             socket.setSoTimeout(3000);
             OutputStream out = socket.getOutputStream();
@@ -178,7 +195,12 @@ public final class Integration implements Link.Listener {
             }
             if (!Arrays.equals(in.readNBytes(5), new byte[]{5, 1, 8, 1, 6}) || in.readNBytes(8).length != 8)
                 throw new AssertionError("旧客户端收到未协商的数据");
-            expectSilentStop(in);
+            if (!extended) { expectSilentStop(in); return; }
+            // 仅协商 0.4。仍应收到布尔焦点、旧版画质和光标信息。
+            out.write(new byte[]{4,(byte)253,10,0,1,53,(byte)194,(byte)204,(byte)204,1,
+                    1,53,(byte)194,(byte)204,(byte)204,0});
+            if (!Arrays.equals(in.readNBytes(6), new byte[]{9,8,0,2,1,15}) || in.readNBytes(4).length != 4)
+                throw new AssertionError("0.4 客户端焦点或画质回包错误");
         }
     }
 
@@ -196,7 +218,7 @@ public final class Integration implements Link.Listener {
         try {
             link.connect("", phone, true);
             expect("connected");
-            expectAll("capabilities", "hd=true", "extended");
+            expectAll("capabilities", "hd=true", "extended", "features", "mode=2");
             // 授权成功仍不能发主屏、音频或键鼠。普通开关视频与过早的确认都不能绕过。
             link.video(false);
             link.video(true);
@@ -232,6 +254,7 @@ public final class Integration implements Link.Listener {
             link.key(36);
             link.requestCaret();
             expect("caret");
+            deniedClipboard(link); // 已通过免码验证，Mac 尚未开启剪贴板许可。
         } finally { link.close(); }
     }
 
@@ -253,16 +276,19 @@ public final class Integration implements Link.Listener {
             ready(true);
             link.audio(true); // Mac 尚未授权播放声
             expectAll("audio=false", "notice");
-            link.quality(false);
-            expect("hd=false");
-            link.quality(true);
-            expect("hd=true");
+            for (int mode = 0; mode <= 2; mode++) {
+                link.quality(mode);
+                expect("mode=" + mode);
+            }
             link.requestWindow();
             expect("window");
             link.pointer(.21f, .80f, 1);
             link.pointer(.21f, .80f, 0);
-            expect("focus=true");
+            expect("editor=2");
             expect("caret");
+            link.pointer(.72f, .80f, 1);
+            link.pointer(.72f, .80f, 0);
+            expect("editor=3");
             link.scroll(-23, 74);
             link.text("你好，Mac 👋");
             link.key(36);
@@ -289,6 +315,12 @@ public final class Integration implements Link.Listener {
         try {
             trusted.connect("", phone);
             ready(false);
+            trusted.requestClipboard();
+            expect("clipboard=来自 Mac 📎");
+            if (!trusted.sendClipboard("手机复制的文字 👋")) throw new AssertionError("剪贴板请求未发送");
+            expect("notice");
+            trusted.requestClipboard();
+            expect("clipboard=手机复制的文字 👋");
             trusted.audio(true);
             expectAll("audio=true", "pcm");
             trusted.audio(false);
@@ -306,14 +338,20 @@ public final class Integration implements Link.Listener {
             expectAll("audio=false", "notice");
             trusted.sources();
             expect("sources");
-            switchSource(trusted, 1, 101);
-            switchSource(trusted, 2, 0xf1234567L);
+            trusted.codec(true);
+            expect("avc=true");
+            expect("avc=false");
+            expect("avc=false");
+            switchSource(trusted, 1, 101, "avc=true");
+            trusted.codec(false);
+            expect("frame");
+            switchSource(trusted, 2, 0xf1234567L, "frame");
             trusted.selectSource(2, 404); // 窗口已关闭，仍可操作原来源
             expect("source refused");
             trusted.shortcut(8, 1); // ⌘C
             trusted.requestCaret();
             expect("caret");
-            switchSource(trusted, 0, 0);
+            switchSource(trusted, 0, 0, "frame");
             trusted.requestWindow();
             expect("window");
             if (!measured.await(4, TimeUnit.SECONDS)) throw new AssertionError("未收到往返耗时");
@@ -327,18 +365,20 @@ public final class Integration implements Link.Listener {
         try {
             ordinary.connect(freshPin, phone);
             ready(true);
+            deniedClipboard(ordinary); // Mac 已打开许可，刚登记公钥的配对码会话仍须先重连。
             stopMac(false);
             expect("closed=Mac 已停止共享。");
         } finally { ordinary.close(); }
 
         readPin(input);
         pendingChallenge();
-        legacy(readPin(input));
+        legacy(readPin(input), false);
+        legacy(readPin(input), true);
         Link pad = newLink();
         try {
             pad.connect(readPin(input));
             expect("connected");
-            expectAll("capabilities", "hd=true", "extended", "only=true");
+            expectAll("capabilities", "hd=true", "extended", "features", "mode=2", "only=true");
             pad.shortcut(8, 1);
             pad.video(true);
             expectAll("notice", "only=true");
@@ -357,7 +397,7 @@ public final class Integration implements Link.Listener {
             test.test(input);
             if (!server.waitFor(5, TimeUnit.SECONDS) || server.exitValue() != 0)
                 throw new AssertionError("Mac 端未通过校验");
-            System.out.println("通过：错码与错设备拒绝、注册、断网与免码重连、窗口与副屏重连不采主屏、纯触控板重连、撤销授权、主动停止、未认证时静默关闭、普通配对、画质与 JPEG、焦点、滚动、中文、按键、纯触控板、窗口位置、音频授权、切屏与窗口、首帧确认、快捷键、输入定位、RTT、旧客户端、仅键鼠");
+            System.out.println("通过：错码与错设备拒绝、注册、断网与免码重连、窗口与副屏重连不采主屏、纯触控板重连、撤销授权、主动停止、未认证时静默关闭、普通配对、自动画质、JPEG 与 AVC 切换、点击输入及发送、双向剪贴板及授权拒绝、滚动、中文、按键、纯触控板、窗口位置、音频授权、切屏与窗口、首帧确认、快捷键、输入定位、RTT、0.3/0.4 客户端、仅键鼠");
         } finally { if (server.isAlive()) server.destroyForcibly(); }
     }
 }

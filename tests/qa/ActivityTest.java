@@ -522,6 +522,14 @@ public class ActivityTest {
             assertTrue(ime.performEditorAction(EditorInfo.IME_ACTION_UNSPECIFIED));
             assertArrayEquals(new byte[]{4,36}, packets.removeFirst());
             assertTrue("普通回车保留键盘", keyboard.isSoftInputVisible());
+            activity.editorTap();
+            callbacks.editor(3);
+            assertFalse("Mac 发送按钮收起键盘", keyboard.isSoftInputVisible());
+            callbacks.editor(2);
+            assertFalse("迟到的点击不重弹", keyboard.isSoftInputVisible());
+            activity.editorTap();
+            callbacks.editor(2);
+            assertTrue("重新点同一编辑器也可打开", keyboard.isSoftInputVisible());
             assertTrue(packets.isEmpty());
             activity.onBackPressed();
             assertNull(session.get(activity));

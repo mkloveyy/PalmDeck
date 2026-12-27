@@ -8,14 +8,30 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let frameLock = NSLock()
-    private var pending: (SCStream, SCStreamConfiguration, Data)?
+    private var pending: CVPixelBuffer?
+    private var busy = false
+    private var unsent: (data: Data, key: Bool)?
+    private var onH264: ((Data, Int, Int, Bool) -> Bool)?
+    private var adaptation: VideoAdaptation?
+    private var hardwareFailed = false
     private var active: SCStream?
     private var filter: SCContentFilter?
     private var ready = false
     private var requestedHD = false
     private var qualityReply: ((Bool) -> Void)?
     // 每次更新生成新配置，丢弃仍在编码的上一档画面。
-    private var encoding: (stream: SCStream, config: SCStreamConfiguration, hd: Bool)?
+    private final class Encoding {
+        let stream: SCStream
+        let config: SCStreamConfiguration
+        let profile: VideoProfile
+        var encoder: VideoEncoder?  // 只在 frames 队列创建和使用
+        init(_ stream: SCStream, _ config: SCStreamConfiguration, _ profile: VideoProfile) {
+            self.stream = stream
+            self.config = config
+            self.profile = profile
+        }
+    }
+    private var encoding: Encoding?
     private var lastFrame: SCStreamConfiguration?
     private var generation = 0
     private var onFrame: ((Data) -> Void)?
@@ -108,6 +124,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         opening = false
         reply?(success)
         applyQuality()
+        drain()
     }
 
     private func captureFailed(_ reason: String) {
@@ -115,12 +132,31 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         else { fail(reason) }
     }
 
-    static func configuration(size: CGSize, pixelScale: CGFloat, hd: Bool) -> SCStreamConfiguration {
+    private var profile: VideoProfile {
+        VideoProfile(hd: requestedHD, h264: onH264 != nil && !hardwareFailed, automatic: adaptation)
+    }
+
+    func configureVideo(h264: Bool, adaptive: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {
+        if !h264, self.onH264 != nil, let current = encoding, current.profile.h264 {
+            // 解码器请求回退，立即废弃所有待发和在途预测帧，不能等异步更新采集配置成功。
+            replaceEncoding(Encoding(current.stream, current.config, current.profile))
+        }
+        self.onH264 = h264 ? onH264 : nil
+        if adaptive != (adaptation != nil) { adaptation = adaptive ? VideoAdaptation() : nil }
+        applyQuality()
+    }
+
+    func acknowledgeFrame(elapsed: TimeInterval) {
+        if adaptation?.acknowledge(elapsed) == true { applyQuality() }
+        drain()
+    }
+
+    static func configuration(size: CGSize, pixelScale: CGFloat, profile: VideoProfile) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
-        let scale = min(pixelScale, (hd ? 2560 : 1600) / max(size.width, size.height))
+        let scale = min(pixelScale, profile.longest / max(size.width, size.height))
         config.width = max(2, Int((size.width * scale / 2).rounded()) * 2)
         config.height = max(2, Int((size.height * scale / 2).rounded()) * 2)
-        config.minimumFrameInterval = CMTime(value: 1, timescale: hd ? 15 : 20)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: profile.fps)
         config.queueDepth = 3
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
@@ -134,9 +170,9 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     // 新流成功后再原子替换上一条流。选择已经关闭的窗口不会中断原会话。
     private func capture(_ choice: VideoSource, filter: SCContentFilter, size: CGSize) {
         let session = generation
-        let hd = requestedHD
+        let profile = self.profile
         let mainID = CGMainDisplayID()
-        let config = Self.configuration(size: size, pixelScale: CGFloat(filter.pointPixelScale), hd: hd)
+        let config = Self.configuration(size: size, pixelScale: CGFloat(filter.pointPixelScale), profile: profile)
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         do {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: frames)
@@ -159,7 +195,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                     self.lastFrame = nil
                     self.capturedSize = size
                     self.capturedMain = mainID
-                    self.frameLock.withLock { self.encoding = (stream, config, hd) }
+                    self.replaceEncoding(Encoding(stream, config, profile))
                     self.ready = true
                     previous?.stopCapture(completionHandler: nil)
                     if self.choosing != nil {
@@ -202,14 +238,14 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private func applyQuality() {
         guard ready, choosing == nil, let stream = active, let filter, let size = source.bounds?.size,
               let current = frameLock.withLock({ encoding }) else { return }
-        let hd = requestedHD
-        guard hd != current.hd || size != capturedSize else {
+        let profile = self.profile
+        guard profile != current.profile || size != capturedSize else {
             let reply = qualityReply
             qualityReply = nil
-            reply?(hd)
+            reply?(profile.hd)
             return
         }
-        let config = Self.configuration(size: size, pixelScale: CGFloat(filter.pointPixelScale), hd: hd)
+        let config = Self.configuration(size: size, pixelScale: CGFloat(filter.pointPixelScale), profile: profile)
         ready = false
         stream.updateConfiguration(config) { [weak self] error in
             DispatchQueue.main.async {
@@ -218,14 +254,18 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                 if error == nil {
                     if self.capturedSize != size { self.lastFrame = nil }
                     self.capturedSize = size
-                    self.frameLock.withLock { self.encoding = (stream, config, hd) }
+                    self.replaceEncoding(Encoding(stream, config, profile))
                     self.refreshIfIdle(stream, filter, config)
                 } else {
                     // 更新失败仍使用上一次成功的配置。
-                    self.requestedHD = current.hd
+                    self.requestedHD = current.profile.hd
                     let reply = self.qualityReply
                     self.qualityReply = nil
-                    reply?(current.hd)
+                    reply?(current.profile.hd)
+                    if self.onH264 == nil && current.profile.h264 {
+                        self.lastFrame = nil
+                        self.refreshIfIdle(stream, filter, current.config)
+                    }
                     return
                 }
                 self.applyQuality()
@@ -243,20 +283,13 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, self.active === stream, self.lastFrame !== config,
                   self.frameLock.withLock({ self.encoding?.config === config }) else { return }
-            SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { [weak self] image, _ in
-                guard let image else { return }
+            SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config) { [weak self] sample, _ in
+                guard let pixels = sample?.imageBuffer else { return }
                 DispatchQueue.main.async {
                     guard let self, self.active === stream, self.lastFrame !== config,
-                          let current = self.frameLock.withLock({ self.encoding }), current.config === config else { return }
-                    self.frames.async {
-                        guard let data = self.jpeg(CIImage(cgImage: image), hd: current.hd) else { return }
-                        DispatchQueue.main.async {
-                            guard self.active === stream, self.lastFrame !== config,
-                                  self.frameLock.withLock({ self.encoding?.config === config }) else { return }
-                            self.lastFrame = config
-                            self.onFrame?(data)
-                        }
-                    }
+                          self.frameLock.withLock({ self.encoding?.config === config && self.pending == nil }),
+                          self.unsent == nil else { return }
+                    self.submit(pixels, from: stream)
                 }
             }
         }
@@ -274,9 +307,12 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         filter = nil
         ready = false
         requestedHD = false
+        onH264 = nil
+        hardwareFailed = false
+        adaptation = nil
         qualityReply = nil
         lastFrame = nil
-        frameLock.withLock { encoding = nil }
+        replaceEncoding(nil)
         onFrame = nil
         onError = nil
         previous?.stopCapture(completionHandler: nil)
@@ -287,8 +323,12 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private func fail(_ reason: String) {
         // 窗口消失时保留本次会话回调，禁止主动切至其他来源，等待手机重新选择。
         let report = onError, deliver = onFrame, hd = requestedHD
+        let sendVideo = onH264, adaptive = adaptation, failed = hardwareFailed
         stop()
         requestedHD = hd
+        onH264 = sendVideo
+        adaptation = adaptive
+        hardwareFailed = failed
         onFrame = deliver
         onError = report
         report?(reason)
@@ -301,9 +341,9 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    private func jpeg(_ image: CIImage, hd: Bool) -> Data? {
+    private func jpeg(_ image: CIImage, profile: VideoProfile) -> Data? {
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        return context.jpegRepresentation(of: image, colorSpace: colorSpace, options: [quality: hd ? 0.83 : 0.60])
+        return context.jpegRepresentation(of: image, colorSpace: colorSpace, options: [quality: profile.jpegQuality])
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -311,29 +351,63 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
               let info = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let rawStatus = info.first?[.status] as? Int,
               rawStatus == SCFrameStatus.complete.rawValue || rawStatus == SCFrameStatus.started.rawValue,
-              let pixels = sample.imageBuffer, let current = frameLock.withLock({ encoding }), current.stream === stream,
-              CVPixelBufferGetWidth(pixels) == current.config.width,
-              CVPixelBufferGetHeight(pixels) == current.config.height,
-              let data = jpeg(CIImage(cvPixelBuffer: pixels), hd: current.hd) else { return }
+              let pixels = sample.imageBuffer else { return }
+        submit(pixels, from: stream)
+    }
 
-        // 主线程忙碌时只留最新画面，空闲后也能送达最后一帧。
+    private func replaceEncoding(_ next: Encoding?) {
+        frameLock.withLock {
+            encoding = next
+            pending = nil
+        }
+        unsent = nil
+    }
+
+    // 未编码的画面可被覆盖。已经生成的预测帧必须按序发出，否则后续帧无法解码。
+    private func submit(_ pixels: CVPixelBuffer, from stream: SCStream) {
         let shouldNotify = frameLock.withLock {
-            guard encoding?.config === current.config else { return false }
+            guard let current = encoding, current.stream === stream,
+                  CVPixelBufferGetWidth(pixels) == current.config.width,
+                  CVPixelBufferGetHeight(pixels) == current.config.height else { return false }
             let empty = pending == nil
-            pending = (stream, current.config, data)
+            pending = pixels
             return empty
         }
-        if shouldNotify {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                let next = self.frameLock.withLock {
-                    defer { self.pending = nil }
-                    return self.pending
-                }
-                if let (source, config, frame) = next, self.active === source,
-                   self.frameLock.withLock({ self.encoding?.config === config }) {
-                    self.lastFrame = config
-                    self.onFrame?(frame)
+        if shouldNotify { DispatchQueue.main.async { [weak self] in self?.drain() } }
+    }
+
+    private func drain() {
+        guard !busy, choosing == nil, let current = encoding else { return }
+        let config = current.config
+        if let packet = unsent {
+            guard onH264?(packet.data, config.width, config.height, packet.key) == true else { return }
+            lastFrame = config
+            unsent = nil
+        }
+        guard let pixels = frameLock.withLock({ defer { pending = nil }; return pending }) else { return }
+        busy = true
+        let h264 = current.profile.h264 && onH264 != nil && !hardwareFailed
+        frames.async {
+            if h264 && current.encoder == nil {
+                current.encoder = VideoEncoder(width: config.width, height: config.height, profile: current.profile)
+            }
+            let encoded = h264 ? current.encoder?.encode(pixels) : nil
+            let jpeg = encoded == nil ? self.jpeg(CIImage(cvPixelBuffer: pixels), profile: current.profile) : nil
+            DispatchQueue.main.async {
+                self.busy = false
+                defer { self.drain() }
+                guard self.encoding === current else { return }
+                if let encoded {
+                    if self.onH264 != nil { self.unsent = encoded }
+                } else {
+                    if let jpeg {
+                        self.lastFrame = config
+                        self.onFrame?(jpeg)
+                    }
+                    if h264 {
+                        self.hardwareFailed = true
+                        self.applyQuality()
+                    }
                 }
             }
         }
@@ -361,6 +435,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var windowCursor: CGPoint?
     private var lastClickPoint = CGPoint.zero
     private var lastClickTime: TimeInterval = 0
+    var editorHitPoint: CGPoint? { held == 1 && lastPointer == lastClickPoint ? lastPointer : nil }
     private var lastClickButton = 0
     private var clickCount: Int64 = 0
 
@@ -537,7 +612,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         return CGPoint(x: (caret.midX - screen.minX) / screen.width, y: (caret.midY - screen.minY) / screen.height)
     }
 
-    private func editor() -> AXUIElement? {
+    func editor() -> AXUIElement? {
         guard canType else { return nil }
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.06)

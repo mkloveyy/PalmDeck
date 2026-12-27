@@ -12,14 +12,14 @@ final class Gesture {
 
     private static final int HOLD_MS = 330;
     private static final float SLOP = 3.5f;
-    private enum Mode { PRESS, MOVE, DRAG, TWO, SCROLL, PINCH, WAIT_UP, IGNORE }
+    private enum Mode { PRESS, MOVE, DRAG, TWO, SCROLL, FLING, PINCH, WAIT_UP, IGNORE }
 
     private final Sink sink;
     private Mode mode = Mode.IGNORE;
     private int active, first;
     private long started, last;
-    private boolean canRightClick;
-    private float x1, y1, x2, y2, speed, remainderX, remainderY;
+    private boolean canRightClick, braking;
+    private float x1, y1, x2, y2, speed, remainderX, remainderY, vx, vy;
 
     Gesture(Sink sink) {
         this.sink = sink;
@@ -28,6 +28,7 @@ final class Gesture {
     void down(int id, float x, float y, long time) {
         // Android 的 pointer ID 在 0..31 之间，数组下标会在抬手后改变。
         if (active == 0) {
+            braking = flinging();
             first = id;
             x1 = x;
             y1 = y;
@@ -37,7 +38,8 @@ final class Gesture {
         } else if (mode == Mode.PRESS || mode == Mode.MOVE) {
             x2 = x;
             y2 = y;
-            remainderX = remainderY = 0;
+            last = time;
+            vx = vy = remainderX = remainderY = 0;
             canRightClick = mode == Mode.PRESS;
             mode = Mode.TWO;
         } else {
@@ -48,7 +50,7 @@ final class Gesture {
     }
 
     // 同时读取这一帧的两根手指，避免把先处理的那根手指误认成滚动。
-    void pair(int id, float ax, float ay, float bx, float by) {
+    void pair(int id, float ax, float ay, float bx, float by, long time) {
         if (mode != Mode.TWO && mode != Mode.SCROLL && mode != Mode.PINCH) return;
         float cx = (x1+x2)/2, cy = (y1+y2)/2;
         float nextX = (ax+bx)/2, nextY = (ay+by)/2;
@@ -66,18 +68,47 @@ final class Gesture {
         }
         if (mode == Mode.PINCH) {
             sink.pinch(cx,cy,nextX,nextY,Math.max(12,nextSpan)/Math.max(12,span));
-        } else {
-            remainderX += (nextX-cx)*2;
-            remainderY += (nextY-cy)*2;
-            int sx = Math.round(remainderX), sy = Math.round(remainderY);
-            remainderX -= sx;
-            remainderY -= sy;
-            if (sx != 0 || sy != 0) sink.scroll(sx,sy);
+        } else if (nextX != cx || nextY != cy) {
+            float dx = (nextX-cx)*2, dy = (nextY-cy)*2;
+            scroll(dx,dy);
+            // 用两指中心的实际位移估计速度。抬指时坐标常与上一帧相同，不能刷新末次滚动时间。
+            long elapsed = Math.max(4,time-last);
+            float weight = Math.min(1,elapsed/24f);
+            vx += (dx/elapsed-vx)*weight;
+            vy += (dy/elapsed-vy)*weight;
+            last = time;
         }
         x1 = id == first ? ax : bx;
         y1 = id == first ? ay : by;
         x2 = id == first ? bx : ax;
         y2 = id == first ? by : ay;
+    }
+
+    private void scroll(float dx, float dy) {
+        remainderX += dx;
+        remainderY += dy;
+        int sx = Math.round(remainderX), sy = Math.round(remainderY);
+        remainderX -= sx;
+        remainderY -= sy;
+        if (sx != 0 || sy != 0) sink.scroll(sx,sy);
+    }
+
+    boolean flinging() { return mode == Mode.FLING; }
+
+    boolean coast(long time) {
+        if (!flinging()) return false;
+        long elapsed = time-last;
+        if (elapsed <= 0) return true;
+        // 按时间积分，60/120 Hz 的滑行距离一致。卡顿后停止，避免补发大幅滚动。
+        if (elapsed > 96) { mode = Mode.IGNORE; return false; }
+        last = time;
+        float decay = (float)Math.exp(-elapsed/150f);
+        float distance = 150*(1-decay);
+        scroll(vx*distance,vy*distance);
+        vx *= decay;
+        vy *= decay;
+        if (Math.hypot(vx,vy) < .04) mode = Mode.IGNORE;
+        return flinging();
     }
 
     void move(int id, float x, float y, long time) {
@@ -124,9 +155,21 @@ final class Gesture {
             mode = canRightClick ? Mode.WAIT_UP : Mode.IGNORE;
             return;
         }
+        if (mode == Mode.SCROLL) {
+            if (active != 0) return;
+            double speed = Math.hypot(vx,vy);
+            if (time-last <= 60 && speed >= .5) {
+                float scale = (float)Math.min(1,4/speed);
+                vx *= scale;
+                vy *= scale;
+                last = time;
+                mode = Mode.FLING;
+                return;
+            }
+        }
         if (mode == Mode.DRAG) {
             sink.buttons(0);
-        } else if ((mode == Mode.PRESS || mode == Mode.WAIT_UP) && time - started < HOLD_MS) {
+        } else if ((mode == Mode.PRESS && !braking || mode == Mode.WAIT_UP) && time - started < HOLD_MS) {
             sink.buttons(mode == Mode.PRESS ? 1 : 2);
             sink.buttons(0);
             sink.haptic();

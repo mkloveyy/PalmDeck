@@ -12,11 +12,18 @@ final class Pad extends View implements Gesture.Sink {
     private final Link link;
     private final Gesture gesture = new Gesture(this);
     private final Runnable hold = () -> gesture.hold(SystemClock.uptimeMillis());
+    private final Runnable coast = new Runnable() {
+        @Override public void run() {
+            if (gesture.coast(SystemClock.uptimeMillis())) postOnAnimation(this);
+        }
+    };
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF screen = new RectF();
     private final float dp;
     private final float[] px = new float[32], py = new float[32];
     private Bitmap frame;
+    private int frameWidth, frameHeight;
+    VideoDecoder decoder;
     private float x, y, height = 900;
     private int buttons, fingers, leftEdge, edge, tool, modifiers;
     private boolean pip, keyboard, extended, inputOnly;
@@ -37,7 +44,8 @@ final class Pad extends View implements Gesture.Sink {
         }
     }
     private final Runnable autoRotate = this::resumeAutoRotation;
-    private boolean pure, canFocusWindow, pinching, revealing, canSetQuality, hd, zoomFromPad;
+    private boolean pure, canFocusWindow, pinching, revealing, adaptive, zoomFromPad;
+    private int quality = -1;
     private float zoom = 1, centerX = .5f, centerY = .5f, anchorX, anchorY;
     private String zoomLabel = "";
     private long start, pulse;
@@ -63,7 +71,7 @@ final class Pad extends View implements Gesture.Sink {
         if (only) {
             cancel();
             pure = true;
-            frame = null;
+            clearFrame();
         }
         invalidate();
     }
@@ -74,7 +82,7 @@ final class Pad extends View implements Gesture.Sink {
     }
     void sourceChanged(float x, float y) {
         cancel();
-        frame = null;
+        clearFrame();
         this.x = x;
         this.y = y;
         setZoom(1);
@@ -100,7 +108,7 @@ final class Pad extends View implements Gesture.Sink {
         restorePosition(saved);
         if (!inputOnly && pure != saved.pure) {
             pure = saved.pure;
-            frame = null;
+            clearFrame();
             link.video(!pure);
         }
     }
@@ -139,11 +147,11 @@ final class Pad extends View implements Gesture.Sink {
         followCaret();
     }
     private void followCaret() {
-        if (!keyboard || pure || frame == null || caretX < 0 || getWidth() == 0 || getHeight() == 0 || pinching) return;
+        if (!keyboard || pure || frameWidth == 0 || caretX < 0 || getWidth() == 0 || getHeight() == 0 || pinching) return;
         if (beforeTyping == null) {
             beforeTyping = new ViewState(this);
             // 横屏键盘只留下很窄的预览区，优先让文字填满手机宽度。
-            setZoom(Math.max(Math.max(2,zoom),getWidth()/(fitScale()*frame.getWidth())));
+            setZoom(Math.max(Math.max(2,zoom),getWidth()/(fitScale()*frameWidth)));
             centerX = caretX;
             centerY = caretY;
         } else {
@@ -155,12 +163,32 @@ final class Pad extends View implements Gesture.Sink {
         }
         invalidate();
     }
+    private void clearFrame() {
+        if (decoder != null) decoder.reset();
+        frame = null;
+        frameWidth = frameHeight = 0;
+        invalidate();
+    }
     void frame(Bitmap bitmap) {
         if (pure) return;
-        boolean first = frame == null;
+        if (decoder != null) decoder.reset();
         frame = bitmap;
-        height = 1440f * bitmap.getHeight() / bitmap.getWidth();
-        if (first) followCaret();
+        setFrameSize(bitmap.getWidth(),bitmap.getHeight());
+    }
+    void videoFrame(int width, int height) {
+        // 换分辨率时会短暂无画面，此时抬手不会进入下方的手势处理。
+        if (width == 0) cancelGesture();
+        frame = null;
+        setFrameSize(width,height);
+    }
+    private void setFrameSize(int width, int height) {
+        boolean first = frameWidth == 0;
+        frameWidth = width;
+        frameHeight = height;
+        if (width != 0) {
+            this.height = 1440f * height / width;
+            if (first) followCaret();
+        }
         invalidate();
     }
 
@@ -179,8 +207,8 @@ final class Pad extends View implements Gesture.Sink {
     private float availableWidth() { return Math.max(1,getWidth()-leftEdge-edge); }
     private float toolbarScale() { return Math.min(dp,availableWidth()/(114-moreLeft())); }
     private float toolbarX() { return getWidth()-edge-108*toolbarScale(); }
-    private float rotationLeft() { return !pure && frame != null ? -158 : -52; }
-    private boolean showQuality() { return canSetQuality && !pure && frame != null; }
+    private float rotationLeft() { return !pure && frameWidth != 0 ? -158 : -52; }
+    private boolean showQuality() { return quality >= 0 && !pure && frameWidth != 0; }
     private float moreLeft() { return rotationLeft()-(showQuality() ? 104 : 52); }
     private boolean toolbarShown() { return !pip && (!keyboard || getHeight() > 164*dp); }
     private float previewTop() { return toolbarShown() && (host.isPortrait() || keyboard) && getHeight() > 164*dp ? 58*dp : 0; }
@@ -189,8 +217,13 @@ final class Pad extends View implements Gesture.Sink {
     private float previewBottom() { return getHeight()-keyBarHeight()-statsHeight(); }
     private float previewHeight() { return Math.max(1,previewBottom()-previewTop()); }
     void quality(boolean high) {
-        canSetQuality = true;
-        hd = high;
+        if (adaptive) return;
+        quality = high ? 1 : 0;
+        invalidate();
+    }
+    void quality(int mode) {
+        adaptive = true;
+        quality = mode;
         invalidate();
     }
 
@@ -198,11 +231,11 @@ final class Pad extends View implements Gesture.Sink {
         return Math.max(min, Math.min(value,max));
     }
     private float fitScale() {
-        return Math.min((float)getWidth()/frame.getWidth(), previewHeight()/frame.getHeight());
+        return Math.min((float)getWidth()/frameWidth, previewHeight()/frameHeight);
     }
     private void layoutScreen() {
         float scale = fitScale()*(pip ? 1 : zoom);
-        float w = frame.getWidth()*scale, h = frame.getHeight()*scale;
+        float w = frameWidth*scale, h = frameHeight*scale;
         float mx = Math.min(.5f,getWidth()/(2*w)), my = Math.min(.5f,previewHeight()/(2*h));
         // 屏幕旋转时只限制当前要绘制的范围，保留上一次缩放的中心。
         float l = getWidth()/2f-clamp(centerX,mx,1-mx)*w;
@@ -216,7 +249,7 @@ final class Pad extends View implements Gesture.Sink {
         zoomLabel = Math.round(zoom*100) + "%  还原";
     }
     @Override public void pinch(float fromX,float fromY,float toX,float toY,float factor) {
-        if (pure || frame == null || getWidth() == 0 || getHeight() == 0) return;
+        if (pure || frameWidth == 0 || getWidth() == 0 || getHeight() == 0) return;
         if (!pinching) {
             layoutScreen();
             // 固定第一次捏合的桌面坐标，越过两侧留黑区域时也不会累积漂移。
@@ -227,16 +260,16 @@ final class Pad extends View implements Gesture.Sink {
         }
         setZoom(zoom*factor);
         float scale = fitScale()*zoom;
-        centerX = zoomFromPad ? anchorX : anchorX + (getWidth()/2f-toX*dp)/(frame.getWidth()*scale);
-        centerY = zoomFromPad ? anchorY : anchorY + (previewTop()+previewHeight()/2f-toY*dp)/(frame.getHeight()*scale);
+        centerX = zoomFromPad ? anchorX : anchorX + (getWidth()/2f-toX*dp)/(frameWidth*scale);
+        centerY = zoomFromPad ? anchorY : anchorY + (previewTop()+previewHeight()/2f-toY*dp)/(frameHeight*scale);
         layoutScreen();
         invalidate();
     }
     void capabilities() { canFocusWindow = true; invalidate(); }
     void focusWindow(float left,float top,float width,float height) {
-        if (pure || frame == null || pinching || getWidth()==0 || getHeight()==0) return;
+        if (pure || frameWidth == 0 || pinching || getWidth()==0 || getHeight()==0) return;
         float fit = fitScale();
-        float fw = frame.getWidth()*fit, fh = frame.getHeight()*fit;
+        float fw = frameWidth*fit, fh = frameHeight*fit;
         float multiplier = width>0 && height>0 ?
                 Math.min(getWidth()/(fw*width),previewHeight()/(fh*height)) : 1;
         if (multiplier < 1.08f) {
@@ -265,15 +298,23 @@ final class Pad extends View implements Gesture.Sink {
         float w = getWidth(), h = previewBottom();
         if (w < 1 || h < 1) return;
         long now = SystemClock.uptimeMillis();
+        boolean visible = !pure && frameWidth != 0;
+        if (visible) layoutScreen();
+        c.save();
+        if (visible && frame == null) {
+            // 硬解层在触控板下方。只露出预览区，缩放及光标与 JPEG 使用相同坐标。
+            decoder.place(screen);
+            c.clipOutRect(screen.left,Math.max(screen.top,previewTop()),screen.right,Math.min(screen.bottom,h));
+        }
         c.drawColor(pure || host.isPortrait() ? 0xff0c1c21 : 0xff030607);
+        c.restore();
         paint.setStyle(Paint.Style.FILL);
-        if (!pure && frame != null) {
-            layoutScreen();
+        if (visible) {
             if (!pip && host.isPortrait() && screen.bottom < h) drawTouchArea(c,screen.bottom,w,h,false);
             c.save();
             c.clipRect(0,previewTop(),w,h);
             paint.setColor(Color.WHITE);
-            c.drawBitmap(frame,null,screen,paint);
+            if (frame != null) c.drawBitmap(frame,null,screen,paint);
             if (pip) { c.restore(); return; }
             c.save();
             c.translate(screen.left+screen.width()*x,screen.top+screen.height()*y);
@@ -322,9 +363,9 @@ final class Pad extends View implements Gesture.Sink {
         for (int i=-1; i<=1; i++) c.drawCircle(moreLeft()+23+7*i,21,2.1f,paint);
         float rotateX = rotationLeft();
         toolbarLabel(c,rotateX,46,host.isPortrait() ? "横屏" : "竖屏",false);
-        if (showQuality()) toolbarLabel(c,rotateX-52,46,hd ? "高清" : "流畅",hd);
+        if (showQuality()) toolbarLabel(c,rotateX-52,46,quality == 2 ? "自动" : quality == 1 ? "高清" : "流畅",quality != 0);
         paint.setColor(0xd516282d);
-        if (!pure && frame != null) {
+        if (!pure && frameWidth != 0) {
             c.drawRoundRect(-106,0,-6,42,21,21,paint);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(13);
@@ -412,7 +453,7 @@ final class Pad extends View implements Gesture.Sink {
         if (dx >= moreLeft() && dx <= moreLeft()+46) return 6;
         if (dx >= rotate && dx <= rotate+46) return 4;
         if (showQuality() && dx >= rotate-52 && dx <= rotate-6) return 5;
-        if (!pure && frame != null && dx >= -106 && dx <= -6) return 3;
+        if (!pure && frameWidth != 0 && dx >= -106 && dx <= -6) return 3;
         if (dx < 0 || dx > 98) return 0;
         return dx < 49 ? 1 : 2;
     }
@@ -424,8 +465,11 @@ final class Pad extends View implements Gesture.Sink {
         long t = e.getEventTime();
         if (action == MotionEvent.ACTION_CANCEL) { cancel(); return true; }
         if (action == MotionEvent.ACTION_DOWN) {
-            cancelGesture();
-            tool = hit(a,b);
+            int target = hit(a,b);
+            // 轻点触控区只停下惯性，工具栏按钮仍然立即生效。
+            if (target == 0 && gesture.flinging()) removeCallbacks(coast);
+            else cancelGesture();
+            tool = target;
             if (tool == 4) postDelayed(autoRotate,ViewConfiguration.getLongPressTimeout());
         }
         if (tool != 0) {
@@ -446,7 +490,10 @@ final class Pad extends View implements Gesture.Sink {
                     }
                     else if (button == 6) host.showTools();
                     else if (button == 4) host.rotate(false);
-                    else if (button == 5) link.quality(!hd);
+                    else if (button == 5) {
+                        if (adaptive) link.quality((quality+2)%3);
+                        else link.quality(quality == 0);
+                    }
                     else if (button == 3) {
                         if (zoom > 1) {
                             setZoom(1);
@@ -460,7 +507,7 @@ final class Pad extends View implements Gesture.Sink {
                         host.hideKeyboard();
                         pure = !pure;
                         keyboardVisible(false);
-                        frame = null;
+                        clearFrame();
                         link.video(!pure);
                         start = t;
                         invalidate();
@@ -469,10 +516,10 @@ final class Pad extends View implements Gesture.Sink {
             }
             return true;
         }
-        if (frame == null && !pure) return true;
+        if (frameWidth == 0 && !pure) return true;
         if (e.getPointerCount()==2 &&
                 (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_UP)) {
-            gesture.pair(e.getPointerId(0), e.getX(0)/dp, e.getY(0)/dp, e.getX(1)/dp, e.getY(1)/dp);
+            gesture.pair(e.getPointerId(0), e.getX(0)/dp, e.getY(0)/dp, e.getX(1)/dp, e.getY(1)/dp,t);
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             fingers |= 1<<id;
@@ -490,6 +537,7 @@ final class Pad extends View implements Gesture.Sink {
             removeCallbacks(hold);
             fingers &= ~(1<<id);
             gesture.up(id,a/dp,b/dp,t);
+            if (gesture.flinging()) postOnAnimation(coast);
             pinching = false;
         }
         invalidate();
@@ -503,6 +551,7 @@ final class Pad extends View implements Gesture.Sink {
     private void cancelGesture() {
         removeCallbacks(hold);
         removeCallbacks(autoRotate);
+        removeCallbacks(coast);
         gesture.cancel();
         tool = fingers = 0;
         pinching = revealing = false;
@@ -512,7 +561,7 @@ final class Pad extends View implements Gesture.Sink {
         float factor = pure ? 1 : zoom;
         x = clamp(x+dx/(1440f*factor),0,1);
         y = clamp(y+dy/(height*factor),0,1);
-        if (!pure && zoom > 1 && frame != null) followPointer();
+        if (!pure && zoom > 1 && frameWidth != 0) followPointer();
         link.pointer(x,y,buttons);
     }
     @Override public void buttons(int mask) {
@@ -520,7 +569,7 @@ final class Pad extends View implements Gesture.Sink {
             if (mask == 0) revealing = false;
             return;
         }
-        if (mask != 0 && !pure && zoom > 1 && frame != null) {
+        if (mask != 0 && !pure && zoom > 1 && frameWidth != 0) {
             layoutScreen();
             float tx = screen.left+screen.width()*x, ty = screen.top+screen.height()*y;
             if (tx < 0 || ty < previewTop() || tx > getWidth() || ty > previewBottom()) {
@@ -531,6 +580,7 @@ final class Pad extends View implements Gesture.Sink {
                 return;
             }
         }
+        if (mask == 1) host.editorTap();
         buttons = mask;
         link.pointer(x,y,mask);
         pulse = SystemClock.uptimeMillis();
