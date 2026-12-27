@@ -1,6 +1,6 @@
 # PalmDeck
 
-[简体中文](README.md) · [Release v0.4.1](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.1) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/PalmDeck-0.4.1-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/PalmDeck-0.4.0.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/SHA256SUMS)
+[简体中文](README.md) · [Release v0.4.2](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.2) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.2/PalmDeck-0.4.1-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.2/PalmDeck-0.4.2.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.2/SHA256SUMS)
 
 Control your Mac from an Android phone over Tailscale. In landscape, the whole screen works as a trackpad. In portrait, you can see the desktop above your fingers. Sitting in front of your Mac? Tap the mode button to turn off the video and use just the trackpad.
 
@@ -10,11 +10,15 @@ Control your Mac from an Android phone over Tailscale. In landscape, the whole s
 
 ## Upgrading
 
-**Mac 0.4.1 works with Android 0.4.0.** If the Mac pointer is outside a newly selected window, the phone starts its pointer in the center so you can scroll immediately. Move it to a sidebar or another scrollable area to scroll there.
+**For v0.4.2, update only Android.** The Mac app remains at 0.4.1. Toggle **允许截屏** on the paired screen or in the ••• session menu. The phone remembers your choice. Screenshots are blocked by default. Enabling them can also expose the remote view in screen recordings and casts.
+
+Send on the Android keyboard sends one Return to the Mac and dismisses the keyboard. Repeated focus reports no longer reopen it. If the editor stays focused, tap the keyboard icon to type again.
+
+**Window scrolling on Mac 0.4.1.** If the Mac pointer is outside a newly selected window, the phone starts its pointer in the center so you can scroll immediately. Move it to a sidebar or another scrollable area to scroll there.
 
 Mac 0.4.1 remembers wake recovery and system audio permission for the paired phone. Select the options once on the Mac after upgrading. Temporary code connections do not inherit them. Replacing or revoking the pairing clears them. Start audio manually on the phone each session and start sharing manually after restarting the Mac.
 
-**Install the new APK over the existing app. Do not uninstall PalmDeck or clear its data.** The 0.4.0 APK uses the same signing key as the 0.3.0 release. On the Mac, quit PalmDeck, replace the app in the same location, then reopen it and start sharing. A remembered phone can reconnect to the same Mac without a new pairing code.
+**Install the new APK over the existing app. Do not uninstall PalmDeck or clear its data.** The 0.4.2 APK uses the same signing key as the 0.3.0 release. On the Mac, quit PalmDeck, replace the app in the same location, then reopen it and start sharing. A remembered phone can reconnect to the same Mac without a new pairing code.
 
 You can upgrade in either order. Android 0.3.0 still works with Mac 0.4.x in normal screen sharing mode. Android 0.4.0 can reconnect automatically and use picture-in-picture with Mac 0.3.1. Update **both devices** for window and display selection, system audio, the shortcut bar, text cursor tracking and the Mac's input-only mode.
 
@@ -73,7 +77,7 @@ Tap **•••** on the phone while viewing the Mac.
 
 **Is zooming the same as sharing one window?** **放大窗口** magnifies part of the current picture on your phone. To capture a single window, use **窗口与显示器**. If another window blocks clicks, bring the target window to the front on your Mac.
 
-**What has been tested?** Version 0.4.0 passed 31 Android 15 Robolectric tests and Mac tests on Apple silicon and under Rosetta using simulated desktops and synthetic audio. The earlier Xiaomi and Apple silicon hands-on trial covered 0.3.x. End-to-end testing on a physical phone and Mac, including an Intel Mac, is still pending for 0.4.0.
+**What has been tested?** Android 0.4.2 passed 32 Android 15 Robolectric tests. Mac tests ran on Apple silicon and under Rosetta using simulated desktops and synthetic audio. The earlier Xiaomi and Apple silicon hands-on trial covered 0.3.x. End-to-end testing on a physical phone and Mac, including an Intel Mac, is still pending for 0.4.0.
 
 [Report an installation, keyboard or connection issue](https://github.com/mkloveyy/PalmDeck/issues/new/choose). Leave out IP addresses, pairing codes, keys and private screen content. [Report security vulnerabilities privately](https://github.com/mkloveyy/PalmDeck/security/advisories/new).
 

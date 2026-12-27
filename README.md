@@ -4,7 +4,7 @@
 
 **用 Android 手机通过 Tailscale 操作 Mac。** 竖屏时在上面看桌面，拇指在下面滑动，点小按钮时手指不会挡住它。横过手机，整块屏幕都能当触控板。坐回 Mac 前，还可以关掉画面继续操作。
 
-**[Mac 通用版 0.4.1](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/PalmDeck-0.4.1-macOS-universal.zip) · [Android 0.4.0 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/PalmDeck-0.4.0.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.1) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.1/SHA256SUMS)
+**[Mac 通用版 0.4.1](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.2/PalmDeck-0.4.1-macOS-universal.zip) · [Android 0.4.2 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.2/PalmDeck-0.4.2.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.2) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.2/SHA256SUMS)
 
 ![竖屏滑动指针、放大窗口并勾选清单，横屏切换纯触控板](assets/demo.gif)
 
@@ -20,12 +20,12 @@
 
 | 平台 | 安装要求 | 已验证范围 |
 | --- | --- | --- |
-| Android | Android 9（API 28）及以上，无品牌限制 | 0.4.0 通过 Android 15（API 35）模拟界面测试。小米真机试用的是 0.3 系列 |
+| Android | Android 9（API 28）及以上，无品牌限制 | 0.4.2 通过 Android 15（API 35）模拟界面测试。小米真机试用的是 0.3 系列 |
 | Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | Apple 芯片原生运行测试，Intel 代码经 Rosetta 验证。0.4.0 已通过模拟桌面、音频转换与配对测试，实际采集和跨屏操作仍待真机验证 |
 
 最低版本是安装要求，未逐一测试所有系统和机型。两台设备都需运行 [Tailscale](https://tailscale.com/download)。无需部署 PalmDeck 服务器，也无需打开 macOS 的「屏幕共享」。
 
-**从 0.3 升级，建议先更新手机。** 直接覆盖安装 `PalmDeck-0.4.0.apk`，不要卸载或清除数据。手机可先连旧 Mac，使用前台断网重连和画中画。旧手机仍能连接新版 Mac 的普通共享模式。选窗口和副屏、系统声音、组合键、光标跟随及 Mac 端的仅键鼠模式需要两端均为 0.4.0 或更高版本。保留同一台设备上的原签名、地址和应用数据即可沿用配对。
+**从 0.3 升级，建议先更新手机。** 直接覆盖安装 `PalmDeck-0.4.2.apk`，不要卸载或清除数据。手机可先连旧 Mac，使用前台断网重连和画中画。旧手机仍能连接新版 Mac 的普通共享模式。选窗口和副屏、系统声音、组合键、光标跟随及 Mac 端的仅键鼠模式需要两端均为 0.4.0 或更高版本。保留同一台设备上的原签名、地址和应用数据即可沿用配对。
 
 Intel 和 Apple 芯片都下载 `PalmDeck-0.4.1-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
 
@@ -65,7 +65,11 @@ Intel 和 Apple 芯片都下载 `PalmDeck-0.4.1-macOS-universal.zip`。替换 Ma
 
 连接后点手机顶部的「•••」。选窗口和声音需要先开启画面。
 
-**Mac 0.4.1 沿用 Android 0.4.0。** 选择单个窗口时，如果 Mac 指针原先在窗外，手机指针会从窗口中心开始，双指可直接滚动。要滚动侧栏或其他区域，先单指把指针移到那里。
+**0.4.2 只需更新手机。** Mac 继续使用 0.4.1。手机上的「已配对」和「••• → 会话工具」都有「允许截屏」开关，默认关闭，选择会保存在手机上。开启后，录屏和投屏也可能显示远程画面。
+
+手机输入法点「发送」会向 Mac 发送一次回车并收起键盘。重复的编辑焦点通知不会重新弹出键盘。如果聊天应用一直保留焦点，可点右上角键盘图标继续输入。
+
+**Mac 0.4.1 的单窗口滚动。** 选择单个窗口时，如果 Mac 指针原先在窗外，手机指针会从窗口中心开始，双指可直接滚动。要滚动侧栏或其他区域，先单指把指针移到那里。
 
 Mac 0.4.1 会为已配对的手机记住「Mac 唤醒后恢复等待」和系统声音许可。升级后首次需要在 Mac 勾选，之后可随时取消。临时配对码连接不继承这些偏好，更换或撤销配对会清除它们。手机仍需每次手动打开声音，Mac 重启后仍需手动开启共享。
 

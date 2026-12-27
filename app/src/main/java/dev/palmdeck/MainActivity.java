@@ -28,6 +28,7 @@ public final class MainActivity extends Activity {
     private SharedPreferences prefs;
     private String macIP, phoneIP;
     private CheckBox remember;
+    private Switch screenshots;
     private boolean trusted, byCode;
     private InputMethodManager ime;
     private Session session;
@@ -60,7 +61,8 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         ime = getSystemService(InputMethodManager.class);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        prefs = getPreferences(MODE_PRIVATE);
+        applyScreenshots(prefs.getBoolean("allowScreenshots", false));
         root = new FrameLayout(this);
         root.setBackgroundColor(INK);
         root.setFocusableInTouchMode(true);
@@ -89,7 +91,6 @@ public final class MainActivity extends Activity {
             }
             return insets;
         });
-        prefs = getPreferences(MODE_PRIVATE);
         macIP = prefs.getString("macIP", "");
         phoneIP = prefs.getString("phoneIP", "");
         pairing = pairingScreen();
@@ -147,6 +148,28 @@ public final class MainActivity extends Activity {
         d.setColor(fill);
         if (border != 0) d.setStroke(dp(1), border);
         return d;
+    }
+
+    private void applyScreenshots(boolean allowed) {
+        if (allowed) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    private Switch screenshotSwitch() {
+        Switch toggle = new Switch(this);
+        toggle.setText("允许截屏");
+        toggle.setTextColor(WHITE);
+        toggle.setTextSize(14);
+        toggle.setSwitchPadding(dp(10));
+        toggle.setMinHeight(dp(48));
+        toggle.setChecked(prefs.getBoolean("allowScreenshots", false));
+        toggle.setOnCheckedChangeListener((button, allowed) -> {
+            if (allowed == prefs.getBoolean("allowScreenshots", false)) return;
+            prefs.edit().putBoolean("allowScreenshots", allowed).apply();
+            applyScreenshots(allowed);
+            if (allowed) tip("已允许截屏，录屏和投屏也可能显示远程画面");
+        });
+        return toggle;
     }
 
     boolean isPortrait() {
@@ -256,6 +279,8 @@ public final class MainActivity extends Activity {
         remember.setPadding(dp(4),0,0,0);
         remember.setButtonTintList(android.content.res.ColorStateList.valueOf(MINT));
         box.addView(remember, MATCH_PARENT, dp(44));
+        screenshots = screenshotSwitch();
+        box.addView(screenshots, MATCH_PARENT, WRAP_CONTENT);
         connect = label("连接 Mac", 16, INK, true);
         connect.setGravity(Gravity.CENTER);
         connect.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x3f003b37), rounded(MINT, 0), null));
@@ -328,6 +353,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showAddresses() {
+        screenshots.setVisibility(View.GONE);
         pin.setText("");
         pin.setVisibility(View.GONE);
         remember.setChecked(false);
@@ -384,6 +410,8 @@ public final class MainActivity extends Activity {
         pin.setVisibility(byCode ? View.VISIBLE : View.GONE);
         remember.setText(trusted ? "重新记住这台手机" : "记住这台手机，下次免码连接");
         remember.setVisibility(byCode ? View.VISIBLE : View.GONE);
+        screenshots.setVisibility(byCode ? View.GONE : View.VISIBLE);
+        screenshots.setChecked(prefs.getBoolean("allowScreenshots", false));
         useCode.setVisibility(trusted ? View.VISIBLE : View.GONE);
         useCode.setText(byCode ? "改用免码连接" : "改用配对码");
         if (!byCode) pin.setText("");
@@ -468,7 +496,7 @@ public final class MainActivity extends Activity {
     private final class Session implements Link.Listener {
         final Link link = new Link(this, macIP, phoneIP);
         boolean register, modern, rejected;
-        boolean extended, inputOnly, wantsAudio, waitingSource, firstFrame, restoring;
+        boolean extended, inputOnly, wantsAudio, waitingSource, firstFrame, restoring, editorFocused;
         long connectedAt;
         int kind;
         long id;
@@ -551,9 +579,14 @@ public final class MainActivity extends Activity {
         }
         @Override public void focus(boolean editable) {
             runOnUiThread(() -> {
-                if (session != this || pad == null || pad.pure() || !resumed || pip || panel != null) return;
-                if (editable && !keyboard) showKeyboard();
-                else if (!editable) {
+                if (session != this || pad == null) return;
+                // 点击发送等按钮后，Mac 可能仍报告同一输入框有焦点。只在进入编辑状态时弹一次。
+                if (!editable) editorFocused = false;
+                if (pad.pure() || !resumed || pip || panel != null) return;
+                if (editable) {
+                    if (!editorFocused && !keyboard) showKeyboard();
+                    editorFocused = true;
+                } else {
                     pad.caret(-1, -1);
                     if (keyboard) hideKeyboard();
                 }
@@ -612,7 +645,7 @@ public final class MainActivity extends Activity {
                     disconnect("上次的画面已变化，请重新连接并选择画面");
                     return;
                 }
-                LinearLayout list = sheet("窗口与显示器");
+                LinearLayout list = sheet("窗口与显示器", false);
                 for (int i = 0; i < ids.length; i++) {
                     final int j = i;
                     String type = kinds[i] == 2 ? "窗口" : "屏幕";
@@ -645,6 +678,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 firstFrame = true;
+                editorFocused = false;
                 kind = pendingKind;
                 id = pendingID;
                 name = pendingName;
@@ -732,7 +766,7 @@ public final class MainActivity extends Activity {
         shade.setPadding(left + margin, dp(12), right + margin, dp(12));
     }
 
-    private LinearLayout sheet(String heading) {
+    private LinearLayout sheet(String heading, boolean tools) {
         dismissPanel();
         pad.cancel();
         hideKeyboard();
@@ -749,6 +783,11 @@ public final class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(label(heading,18, WHITE,true),new LinearLayout.LayoutParams(0, WRAP_CONTENT,1));
+        if (tools) {
+            Switch toggle = screenshotSwitch();
+            toggle.setPadding(0, 0, dp(14), 0);
+            header.addView(toggle, WRAP_CONTENT, WRAP_CONTENT);
+        }
         TextView close = label("关闭",14,MINT,false);
         close.setGravity(Gravity.CENTER);
         close.setOnClickListener(v -> dismissPanel());
@@ -801,7 +840,7 @@ public final class MainActivity extends Activity {
     void showTools() {
         Session s = session;
         if (s == null || pad == null || pip || s.restoring || s.firstFrame || s.waitingSource) return;
-        LinearLayout box = sheet("会话工具");
+        LinearLayout box = sheet("会话工具", true);
         TextView detail = label(s.inputOnly ? "Mac 仅允许键鼠" : s.extended ? s.name : "窗口与系统声音需要 Mac 0.4.0",13,MUTED,false);
         detail.setMaxLines(2);
         detail.setEllipsize(TextUtils.TruncateAt.END);
@@ -838,7 +877,11 @@ public final class MainActivity extends Activity {
         action(box,"断开连接",trusted ? "保留配对" : "结束本次",() -> disconnect("已断开连接"));
     }
 
-    void toggleKeyboard() { if (keyboard) hideKeyboard(); else showKeyboard(); }
+    void toggleKeyboard() { if (keyboard) dismissTyping(); else showKeyboard(); }
+    void dismissTyping() {
+        if (session != null) session.editorFocused = true;
+        hideKeyboard();
+    }
     private void showKeyboard() {
         if (pad == null || pip || panel != null) return;
         pad.requestFocus();

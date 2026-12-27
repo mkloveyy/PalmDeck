@@ -592,7 +592,11 @@ final class Pad extends View implements Gesture.Sink {
             @Override public boolean deleteSurroundingTextInCodePoints(int before,int after) {
                 return deleteSurroundingText(before,after);
             }
-            @Override public boolean performEditorAction(int action) { key(36); return true; }
+            @Override public boolean performEditorAction(int action) {
+                key(36);
+                if (action == EditorInfo.IME_ACTION_SEND) host.dismissTyping();
+                return true;
+            }
         };
     }
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
