@@ -964,7 +964,7 @@ public final class MainActivity extends Activity {
         detail.setPadding(dp(3),0,dp(3),dp(6));
         box.addView(detail);
         if (s.videoFailure != null) {
-            String status = pad.displayingAvc() ? "H.264 已恢复" : "上次硬解中断";
+            String status = pad.displayingAvc() ? s.decoder.codecLabel() + "已恢复" : "上次解码中断";
             box.addView(label(status + " · " + s.videoFailure,13,MUTED,false));
         }
         if (s.supportsSaver && !pad.pure()) {

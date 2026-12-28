@@ -343,7 +343,7 @@ final class Pad extends View implements Gesture.Sink {
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(12*dp);
             // 只有 TextureView 确实渲染出画面后，videoFrame 才会设置尺寸。
-            String codec = pure ? "仅键鼠" : frameWidth == 0 ? "等待画面" : displayingAvc() ? "H.264" : "JPEG";
+            String codec = pure ? "仅键鼠" : frameWidth == 0 ? "等待画面" : displayingAvc() ? decoder.codecLabel() : "JPEG";
             String status = (quality == 3 && !pure ? "省流中 · " : "") + codec + " · " + metrics;
             float width = paint.measureText(status);
             if (width > availableWidth()-12*dp) paint.setTextSize(Math.max(1,12*dp*(availableWidth()-12*dp)/width));

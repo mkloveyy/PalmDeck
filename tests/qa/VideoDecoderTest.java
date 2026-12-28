@@ -109,24 +109,38 @@ public class VideoDecoderTest {
         assertEquals(1,root.getChildCount());
     }
 
-    @Test public void pauseAcksUntilUiAndDecoderAreReady() {
+    @Test public void ackAfterInputWithoutWaitingForOutput() throws Exception {
         int[] acks = {0};
         Runnable ack = () -> acks[0]++;
-        for (int i = 0; i < 7; i++) {
-            decoder.post(IDR,1440,900,true,() -> true,ack);
-            if (i == 1) assertEquals(0,acks[0]);
-            if (i > 0) ShadowLooper.idleMainLooper();
+        for (int i = 0; i < 2; i++) decoder.post(IDR,1440,900,true,() -> true,ack);
+        ShadowLooper.idleMainLooper();
+        assertEquals(0,acks[0]);
+        Object stream = get(decoder,"stream");
+        var accepted = stream.getClass().getDeclaredMethod("acceptedInput");
+        accepted.setAccessible(true);
+        // 模拟启动需要超过 7 帧。尚未输出第一帧时也能持续供给，最多两帧在途。
+        for (int i = 1; i <= 16; i++) {
+            accepted.invoke(stream);
+            assertEquals(i,acks[0]);
+            decoder.post(IDR,1440,900,false,() -> true,ack);
+            ShadowLooper.idleMainLooper();
         }
-        assertEquals(5,acks[0]);
         assertEquals(0,fallback);
+        assertEquals("H.264 硬解",decoder.codecLabel());
+        Field software = stream.getClass().getDeclaredField("software");
+        software.setAccessible(true);
+        software.setBoolean(stream,true);
+        assertEquals("H.264 软解",decoder.codecLabel());
         decoder.reset();
-        assertEquals(7,acks[0]);
+        assertEquals(18,acks[0]);
+        accepted.invoke(stream);
+        assertEquals(18,acks[0]);
         decoder.post(IDR,1440,900,true,() -> false,ack);
         ShadowLooper.idleMainLooper();
-        assertEquals(8,acks[0]);
+        assertEquals(19,acks[0]);
         decoder.close();
         decoder.post(IDR,1440,900,true,() -> true,ack);
-        assertEquals(9,acks[0]);
+        assertEquals(20,acks[0]);
     }
 
     @Test public void overloadFallsBackOnce() {

@@ -18,7 +18,7 @@ import java.util.function.BooleanSupplier;
 // 每次切源都更换 Surface。旧解码器晚到的输出绝不能确认为新窗口的第一帧。
 final class VideoDecoder {
     private static final String AVC = MediaFormat.MIMETYPE_VIDEO_AVC;
-    private static final int LIMIT = 10, PAUSE_AT = 6, TIMEOUT_MS = 2500;
+    private static final int LIMIT = 24, TIMEOUT_MS = 2500;
     // Mac 同时最多有两帧在途，每帧最大 6 MiB。
     private static final int POST_LIMIT = 2 * (1 + 6);
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -29,22 +29,26 @@ final class VideoDecoder {
     private volatile boolean disabled;
     private Stream stream;
     private Handler worker;
-    private final boolean compatible;
+    private final boolean retry;
     String failure;
 
     VideoDecoder() { this(false); }
-    VideoDecoder(boolean compatible) { this.compatible = compatible; }
+    VideoDecoder(boolean retry) { this.retry = retry; }
+
+    String codecLabel() {
+        return stream != null && stream.software ? "H.264 软解" : "H.264 硬解";
+    }
 
     static boolean supported() {
-        try { return hardware(0,0) != null; }
+        try { return findCodec(0,0,false) != null; }
         catch (RuntimeException e) { return false; }
     }
 
-    private static MediaCodecInfo hardware(int width, int height) {
+    private static MediaCodecInfo findCodec(int width, int height, boolean software) {
         // Android 9 没有可靠的硬解标识，保留 JPEG。
         if (Build.VERSION.SDK_INT < 29) return null;
         for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-            if (info.isEncoder() || !info.isHardwareAccelerated()) continue;
+            if (info.isEncoder() || !(software ? info.isSoftwareOnly() : info.isHardwareAccelerated())) continue;
             for (String type : info.getSupportedTypes()) {
                 if (AVC.equalsIgnoreCase(type) && (width == 0 ||
                         info.getCapabilitiesForType(AVC).getVideoCapabilities().isSizeSupported(width,height)))
@@ -77,7 +81,7 @@ final class VideoDecoder {
             posted.addAndGet(-weight);
             if (!disabled && pad != null && accept.getAsBoolean()) {
                 offer(au,width,height,key);
-                if (stream != null && stream.outstanding >= PAUSE_AT) {
+                if (stream != null) {
                     stream.held.add(ack);
                     return;
                 }
@@ -176,10 +180,16 @@ final class VideoDecoder {
         final TextureView texture = new TextureView(root.getContext());
         final Matrix previous = new Matrix(), transform = new Matrix();
         boolean visible;
-        final Runnable timeout = () -> failIfCurrent(visible ? "解码停滞" : "首帧超时");
+        volatile boolean software;
+        volatile int submitted;
+        final Runnable timeout = () -> failIfCurrent(visible ? "解码停滞" :
+                (software ? "软解" : "硬解") + "首帧超时 · 已送入 " + submitted + " 帧");
         int outstanding;
-        // UI 线程持有回执，解码追上或切源、回退时全部放行。
+        // 每送入解码器一帧，才允许 Mac 补一帧。不能等到首帧输出才放行后续输入。
         final ArrayDeque<Runnable> held = new ArrayDeque<>();
+        void acceptedInput() {
+            if (stream == this && !held.isEmpty()) held.removeFirst().run();
+        }
         void resumeSender() {
             while (!held.isEmpty()) held.removeFirst().run();
         }
@@ -222,15 +232,16 @@ final class VideoDecoder {
                 output = target;
                 if (retired) return;
                 try {
-                    MediaCodecInfo info = hardware(width,height);
-                    // 部分设备对非整块尺寸的预检较严。重试仍仅使用硬解，由 configure 确认。
-                    if (info == null && compatible) info = hardware(0,0);
+                    MediaCodecInfo info = findCodec(width,height,retry);
+                    software = retry && info != null;
+                    // 系统没有适配该尺寸的软解时，重试硬解的标准模式。
+                    if (info == null && retry) info = findCodec(width,height,false);
                     if (info == null) { report("不支持 " + width + "×" + height); return; }
                     MediaFormat format = MediaFormat.createVideoFormat(AVC,width,height);
                     offset = configure(format,frames.getFirst());
                     // 文字密集的首帧可能大于设备按平均码率估计的输入缓冲区。
                     format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(2*1024*1024,frames.getFirst().length));
-                    if (!compatible && Build.VERSION.SDK_INT >= 30 && info.getCapabilitiesForType(AVC)
+                    if (!retry && Build.VERSION.SDK_INT >= 30 && info.getCapabilitiesForType(AVC)
                             .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency))
                         format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
                     codec = MediaCodec.createByCodecName(info.getName());
@@ -257,6 +268,8 @@ final class VideoDecoder {
                     long pts = System.nanoTime()/1000;
                     codec.queueInputBuffer(index,0,size,pts,0);
                     timestamps.addLast(pts);
+                    submitted++;
+                    ui.post(this::acceptedInput);
                     offset = 0;
                 } catch (RuntimeException e) { report("视频帧输入失败"); return; }
             }
@@ -274,7 +287,6 @@ final class VideoDecoder {
             ui.post(() -> {
                 if (stream != this) return;
                 outstanding -= completed;
-                if (outstanding < PAUSE_AT) resumeSender();
                 if (visible) {
                     ui.removeCallbacks(timeout);
                     if (outstanding > 0) ui.postDelayed(timeout,TIMEOUT_MS);

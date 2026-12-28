@@ -333,7 +333,7 @@ public class WorkspaceTest {
         assertTrue(packets.isEmpty());
         assertFalse(pad.displayingAvc());
         activity.showTools();
-        assertNotNull(find(root,"上次硬解中断 · 缺少新画面的关键帧"));
+        assertNotNull(find(root,"上次解码中断 · 缺少新画面的关键帧"));
     }
 
     @Test public void saverRequiresConfirmationAndPersists() throws Exception {
