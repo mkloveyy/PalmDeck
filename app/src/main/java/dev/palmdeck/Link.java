@@ -3,6 +3,7 @@ package dev.palmdeck;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.FilterInputStream;
 import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
@@ -34,6 +35,7 @@ final class Link {
         default void untrusted() {}
         default void extended() {}
         default void features() {}
+        default void saverAvailable() {}
         default void editor(int action) { focus(action == 1 || action == 2); }
         default void editor(int action, int click) { editor(action); }
         default void quality(int mode) {}
@@ -56,7 +58,9 @@ final class Link {
     private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
     private volatile boolean stopped, extended, features, requestedClipboard, avcEnabled;
     static final int MAX_CLIP = 32768;
-    private volatile long mediaBytes;
+    private volatile boolean supportsSaver;
+    private volatile long received;
+    private long sent;
     private volatile int mediaFrames, rtt = -1;
     private int buttons;
     private volatile int clickId, videoStops;
@@ -122,11 +126,23 @@ final class Link {
             }
             socket.setTcpNoDelay(true);
             socket.setSoTimeout(15000);
-            DataInputStream in = new DataInputStream(socket.getInputStream());
+            // 统计此连接的应用层字节，包括握手、控制、声音和丢弃的在途帧。
+            DataInputStream in = new DataInputStream(new FilterInputStream(socket.getInputStream()) {
+                @Override public int read() throws IOException {
+                    int value = super.read();
+                    if (value >= 0) received++;
+                    return value;
+                }
+                @Override public int read(byte[] b, int off, int len) throws IOException {
+                    int n = super.read(b,off,len);
+                    if (n > 0) received += n;
+                    return n;
+                }
+            });
             OutputStream out = socket.getOutputStream();
             // PDR2 沿用免码签名，要求 Mac 等待明确选源后再采集。
             String header = !reconnect ? "PD01" + pin : deferVideo ? "PDR200000000" : "PDR100000000";
-            out.write(header.getBytes(StandardCharsets.US_ASCII));
+            send(out,header.getBytes(StandardCharsets.US_ASCII));
             int accepted = in.readUnsignedByte();
             if (reconnect && accepted != 0) {
                 if (accepted != 2) throw new ProtocolException();
@@ -140,7 +156,7 @@ final class Link {
                     finish("暂时无法使用本机配对密钥，请解锁手机后重试");
                     return;
                 }
-                out.write(sized(signature, 0));
+                send(out,sized(signature, 0));
                 accepted = in.readUnsignedByte();
             }
             if (accepted == 0) {
@@ -153,7 +169,7 @@ final class Link {
             float y = in.readUnsignedShort() / 65535f;
             if (stopped) return;
             // 旧版 Mac 忽略未知键码。收到 253 对应的确认后才启用扩展消息。
-            out.write(new byte[]{4, (byte)255, 4, (byte)254, 4, (byte)253});
+            send(out,new byte[]{4, (byte)255, 4, (byte)254, 4, (byte)253});
             boolean supportsExtras = false, registrationPending = false;
             new Thread(() -> write(out), "PalmDeck-out").start();
             listener.connected(x, y);
@@ -170,7 +186,6 @@ final class Link {
                         byte[] jpeg = new byte[size];
                         in.readFully(jpeg);
                         if (stopped) return;
-                        mediaBytes += size;
                         mediaFrames++;
                         if (videoStops == 0) listener.frame(jpeg);
                         enqueue(new byte[]{7});
@@ -237,7 +252,6 @@ final class Link {
                             throw new ProtocolException();
                         byte[] pcm = new byte[length];
                         in.readFully(pcm);
-                        mediaBytes += length;
                         if (!stopped) listener.audio(pcm);
                         break;
                     case 13:
@@ -264,10 +278,16 @@ final class Link {
                         if (features || in.readUnsignedByte() != 1) throw new ProtocolException();
                         features = true;
                         listener.features();
+                        key(251); // 旧 Mac 会忽略。收到确认后才可请求省流档。
+                        break;
+                    case 23:
+                        if (!features || supportsSaver) throw new ProtocolException();
+                        supportsSaver = true;
+                        listener.saverAvailable();
                         break;
                     case 19:
                         int mode = in.readUnsignedByte();
-                        if (!features || mode > 2) throw new ProtocolException();
+                        if (!features || mode > (supportsSaver ? 3 : 2)) throw new ProtocolException();
                         listener.quality(mode);
                         break;
                     case 20:
@@ -281,7 +301,6 @@ final class Link {
                         in.readFully(au);
                         // 回退 JPEG 时，线上仍可能有至多两帧需要确认。
                         if (!stopped && avcEnabled && videoStops == 0) {
-                            mediaBytes += n;
                             mediaFrames++;
                             listener.avc(au, w, h, keyFrame);
                         }
@@ -359,6 +378,17 @@ final class Link {
         return packet;
     }
 
+    private void send(OutputStream out, byte[] data) throws IOException {
+        out.write(data);
+        sent += data.length;
+    }
+
+    static String total(long bytes) {
+        if (bytes < 1_000_000) return String.format(Locale.ROOT,"%.1f KB",bytes/1e3);
+        if (bytes < 1_000_000_000) return String.format(Locale.ROOT,"%.1f MB",bytes/1e6);
+        return String.format(Locale.ROOT,"%.2f GB",bytes/1e9);
+    }
+
     private void write(OutputStream out) {
         long sampled = System.nanoTime(), heartbeat = sampled + 4_000_000_000L;
         long previousBytes = 0;
@@ -367,18 +397,18 @@ final class Link {
             while (!stopped) {
                 long now = System.nanoTime();
                 if (now - sampled >= 1_000_000_000L) {
-                    long bytes = mediaBytes;
+                    long bytes = received + sent;
                     int frames = mediaFrames, delay = rtt;
                     double seconds = (now - sampled)/1_000_000_000.0;
-                    listener.stats(String.format(Locale.ROOT, "%.0f fps · %.2f Mbps · %s ms",
-                            (frames - previousFrames)/seconds, (bytes - previousBytes)*8e-6/seconds,
+                    listener.stats(String.format(Locale.ROOT, "%.0f fps · %.2f Mbps · 累计 %s · %s ms",
+                            (frames - previousFrames)/seconds, (bytes - previousBytes)*8e-6/seconds, total(bytes),
                             delay < 0 ? "—" : Integer.toString(delay)));
                     sampled = now;
                     previousBytes = bytes;
                     previousFrames = frames;
                     if (extended) {
                         int ms = (int)(System.nanoTime()/1_000_000L);
-                        out.write(new byte[]{15, (byte)(ms >> 24), (byte)(ms >> 16),
+                        send(out,new byte[]{15, (byte)(ms >> 24), (byte)(ms >> 16),
                                 (byte)(ms >> 8), (byte)ms});
                     }
                 }
@@ -396,7 +426,7 @@ final class Link {
                         continue;
                     }
                 }
-                out.write(data);
+                send(out,data);
             }
         } catch (IOException e) {
             interrupted("发送失败，请重新连接");
@@ -467,12 +497,15 @@ final class Link {
     void requestWindow() { enqueue(new byte[]{8}); }
     void quality(boolean hd) { enqueue(new byte[]{10, (byte)(hd ? 1 : 0)}); }
     void quality(int mode) {
-        if (features && mode >= 0 && mode <= 2) enqueue(new byte[]{10, (byte)mode});
+        if (features && mode >= 0 && mode <= (supportsSaver ? 3 : 2)) enqueue(new byte[]{10, (byte)mode});
     }
     void codec(boolean h264) {
         if (!features) return;
         avcEnabled = h264;
         enqueue(new byte[]{18, (byte)(h264 ? 1 : 0)});
+    }
+    void videoRendered() {
+        if (supportsSaver && avcEnabled) key(250);
     }
     synchronized void requestClipboard() {
         if (!features || requestedClipboard || stopped) return;

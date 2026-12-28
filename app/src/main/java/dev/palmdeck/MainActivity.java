@@ -67,6 +67,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         ime = getSystemService(InputMethodManager.class);
         prefs = getPreferences(MODE_PRIVATE);
+        showStats = prefs.getBoolean("showStats", true);
         profiles = new MacProfiles(prefs);
         updates = new Updates(this, () -> resumed && !pip && session == null && retry == 0);
         applyScreenshots(prefs.getBoolean("allowScreenshots", false));
@@ -537,7 +538,8 @@ public final class MainActivity extends Activity {
         final Link link = new Link(this, macIP, phoneIP);
         boolean register, modern, rejected;
         boolean extended, inputOnly, wantsAudio, waitingSource, firstFrame, restoring;
-        boolean features, pairedSession;
+        boolean features, pairedSession, supportsSaver;
+        int qualityMode = 2;
         final EditorFocus editorFocus = new EditorFocus();
         final VideoDecoder decoder = new VideoDecoder();
         long clipboardUntil;
@@ -558,7 +560,20 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> { if (session == this && pad != null) pad.quality(hd); });
         }
         @Override public void quality(int mode) {
-            runOnUiThread(() -> { if (session == this && pad != null) pad.quality(mode); });
+            runOnUiThread(() -> {
+                if (session != this || pad == null) return;
+                qualityMode = mode;
+                pad.quality(mode);
+                if (supportsSaver) prefs.edit().putBoolean("saveData",mode == 3).apply();
+            });
+        }
+        @Override public void saverAvailable() {
+            runOnUiThread(() -> {
+                if (session != this || pad == null) return;
+                supportsSaver = true;
+                if (pad.displayingAvc()) link.videoRendered();
+                if (prefs.getBoolean("saveData",false)) link.quality(3);
+            });
         }
         @Override public void features() {
             link.codec(VideoDecoder.supported());
@@ -593,7 +608,11 @@ public final class MainActivity extends Activity {
                 pad = new Pad(MainActivity.this, link, x, y);
                 pad.safeEdges(left, right);
                 root.addView(pad);
-                decoder.attach(root, pad, this::confirmFrame, () -> {
+                decoder.attach(root, pad, () -> {
+                    if (session != this) return;
+                    link.videoRendered();
+                    confirmFrame();
+                }, () -> {
                     if (session != this) return;
                     link.codec(false);
                     tip("硬件解码不可用，已请求切换到 JPEG");
@@ -927,6 +946,18 @@ public final class MainActivity extends Activity {
         detail.setEllipsize(TextUtils.TruncateAt.END);
         detail.setPadding(dp(3),0,dp(3),dp(6));
         box.addView(detail);
+        if (s.supportsSaver && !pad.pure()) {
+            action(box,"省流模式",s.qualityMode == 3 ? "已开 · 恢复自动" : "开启 · 优先文字",() -> {
+                s.link.quality(s.qualityMode == 3 ? 2 : 3);
+                dismissPanel();
+            });
+        }
+        action(box,"实时流量与性能",showStats ? "隐藏" : "显示",() -> {
+            showStats = !showStats;
+            prefs.edit().putBoolean("showStats",showStats).apply();
+            pad.stats(showStats ? s.latestStats : "");
+            dismissPanel();
+        });
         if (s.extended && !pad.pure()) {
             action(box,"窗口与显示器","选择 ›",() -> {
                 if (s.listing) return;
@@ -951,11 +982,6 @@ public final class MainActivity extends Activity {
         }
         if (s.features) action(box,"剪贴板","传输文字 ›",() -> clipboardMenu(s));
         if (!pad.pure()) action(box,"画中画","仅观看",() -> { dismissPanel(); pictureInPicture(); });
-        action(box,"性能统计",showStats ? "隐藏" : "显示",() -> {
-            showStats = !showStats;
-            pad.stats(showStats ? s.latestStats : "");
-            dismissPanel();
-        });
         action(box,"断开连接",trusted ? "保留配对" : "结束本次",() -> disconnect("已断开连接"));
     }
 

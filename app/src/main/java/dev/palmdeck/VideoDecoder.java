@@ -192,6 +192,8 @@ final class VideoDecoder {
                     if (info == null) { ui.post(this::failIfCurrent); return; }
                     MediaFormat format = MediaFormat.createVideoFormat(AVC,width,height);
                     offset = configure(format,frames.getFirst());
+                    // 文字密集的首帧可能大于设备按平均码率估计的输入缓冲区。
+                    format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(2*1024*1024,frames.getFirst().length));
                     if (Build.VERSION.SDK_INT >= 30 && info.getCapabilitiesForType(AVC)
                             .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency))
                         format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);

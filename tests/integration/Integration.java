@@ -73,6 +73,8 @@ public final class Integration implements Link.Listener {
     @Override public void interrupted(String reason) { events.add("interrupted"); }
     @Override public void capabilities() { events.add("capabilities"); }
     @Override public void extended() { events.add("extended"); }
+    private final CountDownLatch saver = new CountDownLatch(1);
+    @Override public void saverAvailable() { saver.countDown(); }
     @Override public void features() { events.add("features"); }
     @Override public void editor(int action) { events.add("editor=" + action); }
     @Override public void quality(int mode) { events.add("mode=" + mode); }
@@ -276,7 +278,8 @@ public final class Integration implements Link.Listener {
             ready(true);
             link.audio(true); // Mac 尚未授权播放声
             expectAll("audio=false", "notice");
-            for (int mode = 0; mode <= 2; mode++) {
+            if (!saver.await(2, TimeUnit.SECONDS)) throw new AssertionError("省流协商超时");
+            for (int mode : new int[]{0,1,3,2}) {
                 link.quality(mode);
                 expect("mode=" + mode);
             }
@@ -343,6 +346,7 @@ public final class Integration implements Link.Listener {
             expect("avc=false");
             expect("avc=false");
             switchSource(trusted, 1, 101, "avc=true");
+            trusted.videoRendered();
             trusted.codec(false);
             expect("frame");
             switchSource(trusted, 2, 0xf1234567L, "frame");

@@ -30,15 +30,37 @@ struct VideoProfile: Equatable {
     let bitrate: Int
     let jpegQuality: Double
 
-    init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil) {
+    init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil, saver: Bool = false) {
         self.hd = hd
         self.h264 = h264
+        if saver {
+            // 先降帧率，给每一帧文字留足像素和码率。
+            longest = h264 ? 1920 : 1600
+            fps = h264 ? 12 : 6
+            bitrate = 1_600_000
+            jpegQuality = 0.68
+            return
+        }
         let level = automatic?.level ?? (hd ? 3 : 1)
         longest = [1280, 1600, 1920, 2560][level]
         fps = (h264 ? [12, 20, 24, 30] : [12, 20, 16, 15])[level]
         bitrate = [1_200_000, 2_500_000, 4_000_000, 7_000_000][level]
         jpegQuality = [0.50, 0.60, 0.72, 0.83][level]
     }
+}
+
+// 只在编码前等待。保留最新待采集画面，已编码的 H.264 预测帧始终按序发送。
+// 允许短时突发，空闲不无限积攒额度。完整的一帧可能超过预算。
+struct VideoBudget {
+    private var deadline: TimeInterval = -.infinity
+
+    mutating func charge(bytes: Int, profile: VideoProfile, now: TimeInterval) {
+        // H.264 关键帧远大于后续预测帧，允许用三秒额度分摊，避免首帧后停顿。
+        let burst = profile.h264 ? 3.0 : 0.5
+        deadline = max(deadline, now - burst) + Double(bytes) * 8 / Double(profile.bitrate)
+    }
+
+    func delay(now: TimeInterval) -> TimeInterval { max(0, deadline - now) }
 }
 
 // 每条采集流、每次分辨率或质量变更使用独立的预测帧链。仅在采集队列上调用。
@@ -62,7 +84,7 @@ final class VideoEncoder {
             kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_Baseline_AutoLevel,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ExpectedFrameRate: profile.fps,
-            kVTCompressionPropertyKey_MaxKeyFrameInterval: profile.fps * 2,
+            kVTCompressionPropertyKey_MaxKeyFrameInterval: profile.fps * 8,
             kVTCompressionPropertyKey_AverageBitRate: profile.bitrate
         ]
         guard VTSessionSetProperties(encoder, propertyDictionary: options as CFDictionary) == noErr,

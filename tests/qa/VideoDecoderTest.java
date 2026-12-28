@@ -157,6 +157,7 @@ public class VideoDecoderTest {
         listener.onSurfaceTextureUpdated(null);
         ShadowLooper.idleMainLooper();
         assertEquals(1,ready);
+        assertTrue(pad.displayingAvc());
         Canvas canvas = new Canvas(Bitmap.createBitmap(1200,800,Bitmap.Config.ARGB_8888));
         pad.pinch(200,140,240,160,1.8f);
         pad.draw(canvas);
@@ -169,6 +170,7 @@ public class VideoDecoderTest {
         pad.frame(Bitmap.createBitmap(1440,900,Bitmap.Config.ARGB_8888));
         pad.draw(canvas);
         assertEquals(1,root.getChildCount());
+        assertFalse(pad.displayingAvc());
         assertEquals(video,get(pad,"screen"));
         assertEquals(0,fallback);
     }

@@ -60,6 +60,7 @@ public final class LinkTest extends Socket implements Link.Listener {
     public void closed(String reason) { callbacks.add(reason); }
     public void interrupted(String reason) { callbacks.add("retry " + reason); }
     public void extended() { callbacks.add("extended"); }
+    @Override public void saverAvailable() { callbacks.add("saver"); }
     @Override public void features() { callbacks.add("features"); }
     @Override public void quality(int mode) { callbacks.add("mode " + mode); }
     @Override public void editor(int action) {
@@ -297,7 +298,7 @@ public final class LinkTest extends Socket implements Link.Listener {
         String first = stats.poll(2, TimeUnit.SECONDS);
         check(first != null && first.startsWith("1 fps") && !first.contains("0.00 Mbps"));
         String second = stats.poll(3, TimeUnit.SECONDS);
-        check(second != null && second.matches("0 fps · 0[.]00 Mbps · [0-9]+ ms"));
+        check(second != null && second.matches("0 fps · 0[.]00 Mbps · 累计 16[.][0-9] KB · [0-9]+ ms"));
         host.close();
         check(event().startsWith("retry "));
     }
@@ -309,13 +310,18 @@ public final class LinkTest extends Socket implements Link.Listener {
         host.flush();
         check("extended".equals(event()) && "features".equals(event()) && "mode 2".equals(event()));
         expect(4,252);
+        expect(4,251);
     }
 
     private void featuresSession() throws Exception {
         acceptFeatures();
+        client.videoRendered();
         client.quality(3);
         client.quality(-1);
-        for (int mode = 0; mode <= 2; mode++) {
+        host.writeByte(23);
+        host.flush();
+        check("saver".equals(event()));
+        for (int mode = 0; mode <= 3; mode++) {
             client.quality(mode);
             expect(10,mode);
             host.writeByte(19);
@@ -337,6 +343,8 @@ public final class LinkTest extends Socket implements Link.Listener {
         check("editor 2".equals(event()) && "editor 3".equals(event()) && "focus false".equals(event()));
         client.codec(true);
         expect(18,1);
+        client.videoRendered();
+        expect(4,250);
         client.video(false);
         client.video(true);
         expect(5,3);
@@ -398,6 +406,7 @@ public final class LinkTest extends Socket implements Link.Listener {
     private void malformed(int... bytes) throws Exception {
         for (int b : bytes) host.writeByte(b);
         host.flush();
+        if (bytes[0] == 23) check("saver".equals(event()));
         if (bytes[0] == 9) check("extended".equals(event()));
         String result = event();
         check(!result.startsWith("retry ") && result.contains("版本"));
@@ -476,6 +485,9 @@ public final class LinkTest extends Socket implements Link.Listener {
         check(event().contains("地址") && !configured && packets.isEmpty());
     }
     public static void main(String[] args) throws Exception {
+        check("1.0 KB".equals(Link.total(1000)));
+        check("12.3 MB".equals(Link.total(12300000)));
+        check("27.45 GB".equals(Link.total(27452581742L)));
         addressChecks();
         new LinkTest().toggleQuality();
         new LinkTest().keyStoreBusy();
@@ -499,6 +511,8 @@ public final class LinkTest extends Socket implements Link.Listener {
         new LinkTest().featureError(18,1); // 重复协商
         new LinkTest().featureError(2,4);
         new LinkTest().featureError(19,3);
+        new LinkTest().featureError(23,23);
+        new LinkTest().featureError(23,19,4);
         new LinkTest().featureError(20,10,2,5,0,1,0,0,0,1); // 宽度超限
         new LinkTest().featureError(20,10,0,5,1,1,0,0,0,1); // 高度为奇数
         new LinkTest().featureError(20,10,0,5,0,2); // 非法关键帧标志

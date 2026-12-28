@@ -28,6 +28,21 @@ enum VideoTest {
         precondition(VideoEncoder(width: 123, height: 456, profile: high) == nil)
         precondition(VideoEncoder(width: 320, height: 240, profile: VideoProfile(hd: true, h264: false)) == nil)
 
+        for avc in [false, true] {
+            let saver = VideoProfile(hd: true, h264: avc, saver: true)
+            precondition(saver.longest >= 1600 && saver.fps <= 12 && saver.bitrate == 1_600_000)
+            // 模拟持续到来的 400 KB 大帧。不能每秒发送几十 MB，也不能在停止滚动后丢掉末帧。
+            var budget = VideoBudget()
+            var now = 0.0
+            for _ in 0..<30 {
+                now += budget.delay(now: now)
+                budget.charge(bytes: 400_000, profile: saver, now: now)
+                if now > 0 { precondition(budget.delay(now: now) > 0) }
+            }
+            precondition(now == (avc ? 55 : 57.5) && budget.delay(now: 59.5) == 0)
+            budget.charge(bytes: 400_000, profile: saver, now: 900)
+            precondition(budget.delay(now: 900) == (avc ? 0 : 1.5))
+        }
         let idr = Data([0,0,0,2,6,42,0,0,0,2,0x65,88])
         let result = VideoEncoder.annexB(idr, header: 4) { Data([$0 == 0 ? 0x67 : 0x68]) }
         precondition(result?.key == true && result?.data == Data([0,0,0,1,0x67,0,0,0,1,0x68,0,0,0,1,6,42,0,0,0,1,0x65,88]))

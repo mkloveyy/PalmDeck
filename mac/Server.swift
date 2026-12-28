@@ -3,6 +3,7 @@ import CoreGraphics
 import Network
 import CryptoKit
 import Security
+import OSLog
 
 private func bytes(_ n: Int) -> [UInt8] {
     let v = UInt16(clamping: n)
@@ -48,6 +49,10 @@ final class Server {
     private var pairedSession = false
     private var h264 = false
     private var automatic = false
+    private var supportsSaver = false
+    private var saver = false
+    private var sentCodec: String?
+    private let videoLog = Logger(subsystem: "dev.palmdeck.home", category: "Video")
     var allowClipboard = false
     private var listing = false
     private var switching = false
@@ -290,6 +295,14 @@ final class Server {
                         self.automatic = true
                         self.send(Data([18, 1, 19, 2]))
                     }
+                    else if body[0] == 251 && self.features && !self.supportsSaver {
+                        self.supportsSaver = true
+                        self.send(Data([23]))
+                    }
+                    else if body[0] == 250 && self.supportsSaver && self.sentCodec == "H.264" {
+                        // 普通帧 ACK 只表示已收包，此回执来自手机实际渲染首帧的回调。
+                        self.videoLog.notice("Phone displayed H.264")
+                    }
                     else if self.canInput && [36,48,51,53,123,124,125,126].contains(body[0]) { self.desktop.key(Int(body[0])) }
                 case 5:
                     // 只应答明确请求回执的停流消息，避免握手期间旧消息抵消新回执。
@@ -314,14 +327,16 @@ final class Server {
                 case 14: self.setSound(body[0] == 1)
                 case 15: self.send(Data([14] + body))
                 case 10:
-                    if self.features && body[0] <= 2 {
+                    if self.features && body[0] <= (self.supportsSaver ? 3 : 2) {
+                        self.saver = body[0] == 3
                         self.automatic = body[0] == 2
                         self.configureVideo()
-                        if self.automatic { self.send(Data([19, 2])) }
+                        if self.automatic || self.saver { self.send(Data([19, body[0]])) }
                         else { self.setHD(body[0] == 1) }
                     } else if !self.features && self.hd != nil { self.setHD(body[0] == 1) }
                 case 18:
                     guard body[0] <= 1 else { self.disconnect(); return }
+                    if self.h264 && body[0] == 0 { self.videoLog.notice("Phone requested JPEG fallback") }
                     self.h264 = body[0] == 1
                     self.configureVideo()
                 case 19:
@@ -355,7 +370,7 @@ final class Server {
     }
 
     private func reportSession() {
-        let state = waitingForSource ? "等待选择画面" : !video ? "仅键鼠" : sourceLost ? "请重新选择画面" : "正在共享画面"
+        let state = waitingForSource ? "等待选择画面" : !video ? "仅键鼠" : sourceLost ? "请重新选择画面" : "正在共享画面" + (sentCodec.map { " · " + $0 } ?? "")
         status?("手机已连接，" + state + (sound == nil ? "" : " · 正在发送系统声音"), nil, true)
     }
 
@@ -493,7 +508,7 @@ final class Server {
     private func configureVideo() {
         guard features, video else { return }
         latest = nil
-        desktop.configureVideo(h264: h264, adaptive: automatic) { [weak self, weak c = client] au, w, h, key in
+        desktop.configureVideo(h264: h264, adaptive: automatic, saver: saver) { [weak self, weak c = client] au, w, h, key in
             guard let self, let c, self.client === c, self.video, self.h264, !self.switching,
                   !self.waitingForSource, !self.sourceLost, self.sentFrames.count < 2,
                   (1...6 * 1024 * 1024).contains(au.count) else { return false }
@@ -504,6 +519,12 @@ final class Server {
     }
 
     private func sendFrame(_ data: Data, header: [UInt8]) {
+        let codec = header.first == 20 ? "H.264" : "JPEG"
+        if sentCodec != codec {
+            sentCodec = codec
+            videoLog.notice("Sending \(codec, privacy: .public)")
+            reportSession()
+        }
         sentFrames.append(ProcessInfo.processInfo.systemUptime)
         if frameGate == .waitingForFrame { frameGate = .waitingForAck }
         var packet = Data(header + bytes(data.count >> 16) + bytes(data.count & 65535))
@@ -523,7 +544,7 @@ final class Server {
         desktop.setHD(enabled) { [weak self, weak c = client] applied in
             guard let self, let c, self.client === c, self.video, self.hd == enabled else { return }
             self.hd = applied
-            if !self.automatic && (report || enabled != applied) {
+            if !self.automatic && !self.saver && (report || enabled != applied) {
                 self.send(Data([self.features ? 19 : 8, applied ? 1 : 0]))
             }
         }
@@ -540,6 +561,7 @@ final class Server {
         guard !switching else { return }
         guard video != enabled else { return }
         video = enabled
+        sentCodec = nil
         if !enabled {
             focusCheck?.cancel()
             latest = nil
@@ -593,6 +615,9 @@ final class Server {
         features = false
         pairedSession = false
         automatic = false
+        supportsSaver = false
+        saver = false
+        sentCodec = nil
         h264 = false
         listing = false
         switching = false

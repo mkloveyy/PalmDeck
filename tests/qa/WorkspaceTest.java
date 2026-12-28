@@ -315,11 +315,49 @@ public class WorkspaceTest {
         checkScreenshots(false,false);
     }
 
+    @Test public void saverRequiresConfirmationAndPersists() throws Exception {
+        field(Link.class,"features").setBoolean(link,true);
+        callbacks.features();
+        packets.clear();
+        callbacks.quality(2);
+        activity.showTools();
+        assertNull(find(root,"省流模式"));
+        activity.onBackPressed();
+        callbacks.saverAvailable();
+        field(Link.class,"supportsSaver").setBoolean(link,true);
+        activity.showTools();
+        click("省流模式");
+        assertArrayEquals(new byte[]{10,3},packets.removeFirst());
+        assertFalse(activity.getPreferences(0).getBoolean("saveData",false));
+        callbacks.quality(3);
+        callbacks.stats("6 fps · 1.60 Mbps · 累计 215.3 MB · 31 ms");
+        assertTrue(activity.getPreferences(0).getBoolean("saveData",false));
+        capture("data-saver");
+        activity.showTools();
+        capture("saver-tools");
+        click("断开连接");
+        reopen();
+        connect();
+        field(Link.class,"features").setBoolean(link,true);
+        field(Link.class,"supportsSaver").setBoolean(link,true);
+        callbacks.features();
+        packets.clear();
+        callbacks.quality(2);
+        callbacks.saverAvailable();
+        assertArrayEquals(new byte[]{10,3},packets.removeFirst());
+        callbacks.quality(3);
+        activity.showTools();
+        click("省流模式");
+        assertArrayEquals(new byte[]{10,2},packets.removeFirst());
+        callbacks.quality(2);
+        assertFalse(activity.getPreferences(0).getBoolean("saveData",true));
+    }
+
     @Test public void toggleStatsAndSound() throws Exception {
         activity.showTools();
         capture("tools-landscape");
-        click("性能统计");
-        String stats = "24 fps · 3.20 Mbps · 31 ms";
+        String stats = "6 fps · 1.60 Mbps · 累计 215.3 MB · 31 ms";
+        activity.onBackPressed();
         callbacks.stats(stats);
         assertEquals(stats,field(Pad.class,"metrics").get(pad));
         capture("stats");
@@ -332,7 +370,7 @@ public class WorkspaceTest {
         assertArrayEquals(new byte[]{14,0},packets.removeFirst());
         callbacks.soundState(false);
         activity.showTools();
-        click("性能统计");
+        click("实时流量与性能");
         callbacks.stats(stats);
         assertEquals("",field(Pad.class,"metrics").get(pad));
         assertTrue(packets.isEmpty());

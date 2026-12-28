@@ -63,6 +63,7 @@ final class Pad extends View implements Gesture.Sink {
         start = SystemClock.uptimeMillis();
     }
     boolean pure() { return pure; }
+    boolean displayingAvc() { return !pure && frameWidth > 0 && frame == null; }
     void safeEdges(int left, int right) { leftEdge = left; edge = right; invalidate(); }
     void stats(String value) { metrics = value; invalidate(); }
     void extended(boolean enabled) { extended = enabled; modifiers = 0; invalidate(); }
@@ -341,9 +342,12 @@ final class Pad extends View implements Gesture.Sink {
             paint.setColor(MINT);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(12*dp);
-            float width = paint.measureText(metrics);
+            // 只有 TextureView 确实渲染出画面后，videoFrame 才会设置尺寸。
+            String codec = pure ? "仅键鼠" : frameWidth == 0 ? "等待画面" : displayingAvc() ? "H.264" : "JPEG";
+            String status = codec + " · " + metrics;
+            float width = paint.measureText(status);
             if (width > availableWidth()-12*dp) paint.setTextSize(Math.max(1,12*dp*(availableWidth()-12*dp)/width));
-            c.drawText(metrics,leftEdge+availableWidth()/2,h+16*dp,paint);
+            c.drawText(status,leftEdge+availableWidth()/2,h+16*dp,paint);
         }
         for (int i=0; i<32; i++) if ((fingers & 1<<i) != 0) {
             paint.setColor(pure ? 0x4478f4ce : 0x2278f4ce);
@@ -363,7 +367,7 @@ final class Pad extends View implements Gesture.Sink {
         for (int i=-1; i<=1; i++) c.drawCircle(moreLeft()+23+7*i,21,2.1f,paint);
         float rotateX = rotationLeft();
         toolbarLabel(c,rotateX,46,host.isPortrait() ? "横屏" : "竖屏",false);
-        if (showQuality()) toolbarLabel(c,rotateX-52,46,quality == 2 ? "自动" : quality == 1 ? "高清" : "流畅",quality != 0);
+        if (showQuality()) toolbarLabel(c,rotateX-52,46,quality == 3 ? "省流" : quality == 2 ? "自动" : quality == 1 ? "高清" : "流畅",quality != 0);
         paint.setColor(0xd516282d);
         if (!pure && frameWidth != 0) {
             c.drawRoundRect(-106,0,-6,42,21,21,paint);

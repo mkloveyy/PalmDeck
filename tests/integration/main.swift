@@ -51,7 +51,7 @@ final class Desktop {
         onFrame(picture)
     }
     func setHD(_ enabled: Bool, completion: @escaping (Bool) -> Void) { completion(enabled) }
-    func configureVideo(h264: Bool, adaptive: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {
+    func configureVideo(h264: Bool, adaptive: Bool, saver: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {
         if h264 && avc == nil {
             // 两个未确认帧占满发送窗口，第三个帧等 ACK 才重试。
             guard adaptive, onH264(key,1920,1080,true), onH264(delta,1920,1080,false),
