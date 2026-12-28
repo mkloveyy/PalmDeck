@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreImage
+import IOKit.pwr_mgt
 import ScreenCaptureKit
 
 final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
@@ -44,9 +45,37 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var sizeWatch: Timer?
     private var capturedSize: CGSize = .zero
     private var capturedMain: CGDirectDisplayID = 0
+    private var wakeAssertion: IOPMAssertionID = 0
+
+    // 仅在验证通过且需要画面时调用。熄屏时显示器可能仍在线，但尚不能采集。
+    func waitForDisplay(_ choice: VideoSource, retries: Int = 30, completion: @escaping (Bool) -> Void) {
+        let session = generation
+        func check(_ remaining: Int) {
+            guard generation == session else { completion(false); return }
+            let id = choice.displayID
+            if id != kCGNullDirectDisplay && CGDisplayIsActive(id) != 0 && CGDisplayIsAsleep(id) == 0 {
+                completion(true)
+                return
+            }
+            guard remaining > 0 else { completion(false); return }
+            if remaining == retries {
+                _ = IOPMAssertionDeclareUserActivity("PalmDeck 远程查看屏幕" as CFString,
+                                                     kIOPMUserActiveRemote, &wakeAssertion)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { check(remaining - 1) }
+        }
+        check(retries)
+    }
 
     // 仅在手机主动打开选择器时请求窗口列表。不缓存窗口标题。
     func videoSources(completion: @escaping ([(UInt8, UInt32, String)]) -> Void) {
+        waitForDisplay(.main) { [weak self] ready in
+            guard let self, ready else { completion([]); return }
+            self.listSources(completion: completion)
+        }
+    }
+
+    private func listSources(completion: @escaping ([(UInt8, UInt32, String)]) -> Void) {
         let session = generation
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { [weak self] content, _ in
             DispatchQueue.main.async {
@@ -105,6 +134,18 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func resolve(_ choice: VideoSource) {
+        let session = generation
+        waitForDisplay(choice) { [weak self] ready in
+            guard let self, self.generation == session else { return }
+            guard ready else {
+                self.captureFailed("Mac 显示器尚未就绪，请检查是否合盖或已断开显示器")
+                return
+            }
+            self.resolveReadyDisplay(choice)
+        }
+    }
+
+    private func resolveReadyDisplay(_ choice: VideoSource) {
         let session = generation
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { [weak self] content, error in
             DispatchQueue.main.async {
@@ -297,6 +338,10 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stop() {
         generation &+= 1
+        if wakeAssertion != 0 {
+            _ = IOPMAssertionRelease(wakeAssertion)
+            wakeAssertion = 0
+        }
         sizeWatch?.invalidate()
         sizeWatch = nil
         opening = false

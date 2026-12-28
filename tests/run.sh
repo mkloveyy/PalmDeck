@@ -11,6 +11,9 @@ swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
   mac/{Desktop,Sources,VideoEncoder,EditorHit}.swift tests/CaptureSourceTest.swift -o build/test/CaptureSourceTest
 build/test/CaptureSourceTest
 swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
+  mac/{Desktop,Sources,VideoEncoder,EditorHit}.swift tests/DisplayWakeTest.swift -o build/test/DisplayWakeTest
+build/test/DisplayWakeTest
+swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
   mac/{Desktop,Sources,VideoEncoder,EditorHit}.swift tests/EditorHitTest.swift -o build/test/EditorHitTest
 build/test/EditorHitTest
 swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \

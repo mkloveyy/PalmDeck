@@ -8,7 +8,9 @@ Control your Mac from an Android phone over Tailscale. In landscape, the whole s
 
 *The demo and setup screenshots below show PalmDeck 0.3.x. The demo uses a simulated Mac desktop to illustrate gestures. Its timing does not measure network latency.*
 
-## Try 0.5.0 from source
+## Try 0.5.x from source
+
+**Use Mac 0.5.1 with Android 0.5.0.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
 
 The downloads above are **Android 0.4.2 and Mac 0.4.1**. To try all seven changes below, [build both apps from source](#build-and-test). You can still connect to a 0.4.x device using JPEG. Keep your existing signing keys, addresses and app data to preserve pairings.
 
@@ -123,7 +125,7 @@ On a Mac, install Xcode Command Line Tools, JDK 21 and Gradle (tested with 9.2.1
 ./build.sh --init-key  # First build only. Use ./build.sh for subsequent builds.
 ./build-mac.sh         # Build and sign the universal Mac app.
 ./tests/run.sh         # Download test dependencies on the first run.
-./package.sh           # Write both packages and SHA256SUMS to build/release/0.5.0/.
+./package.sh           # Write both packages and SHA256SUMS to build/release/0.5.1/.
 ```
 
 Back up `.tools/signing/` privately. Android requires [the same signing key](https://developer.android.com/studio/publish/app-signing) for in-place updates. An APK signed with your own key cannot replace the release APK.

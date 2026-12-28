@@ -28,7 +28,7 @@ enum VideoSource: Equatable {
         }
     }
 
-    private var displayID: CGDirectDisplayID {
+    var displayID: CGDirectDisplayID {
         if case let .display(id) = self { return id }
         return CGMainDisplayID()
     }
