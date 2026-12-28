@@ -79,6 +79,32 @@ public final class GestureTest implements Gesture.Sink {
         g.cancel();
     }
 
+    private void unevenScroll() {
+        g.down(8, 80, 100, 0);
+        g.down(3, 80, 190, 10);
+        g.pair(3, 80, 206, 80, 103, 18);
+        g.pair(8, 80, 120, 80, 225, 34);
+        check(sy == 55 && zoom == 1, "同向下滑起步不等速，指针顺序变化也不放大");
+        g.cancel();
+        g.down(0, 80, 100, 100);
+        g.down(1, 80, 190, 110);
+        g.pair(0, 80, 100, 80, 202, 118);
+        check(zoom == 1 && sy == 55, "一指先动时等另一指，暂不放大");
+        g.pair(0, 80, 112, 80, 214, 126);
+        check(sy == 91 && zoom == 1, "另一指跟上后补齐滚动距离");
+        g.cancel();
+        g.down(0, 80, 100, 200);
+        g.down(1, 180, 100, 210);
+        g.pair(0, 76, 96, 184, 96, 218);
+        g.pair(0, 75, 80, 185, 80, 226);
+        check(sy == 51 && zoom == 1, "上滑起步轻微外张不缩放");
+        g.cancel();
+        g.down(0, 80, 100, 300);
+        g.down(1, 180, 100, 310);
+        g.pair(0, 86, 100, 174, 100, 326);
+        check(Math.abs(zoom-.88f) < .001f && sy == 51, "明确向内捏合仍能缩小");
+    }
+
     private void flick(int stepMs, int release) {
         g.down(0,20,120,0);
         g.down(1,100,120,4);
@@ -159,6 +185,7 @@ public final class GestureTest implements Gesture.Sink {
         new GestureTest().twoFingers();
         new GestureTest().drag();
         new GestureTest().scaling();
+        new GestureTest().unevenScroll();
         new GestureTest().stopScroll();
         check(Math.abs(new GestureTest().coast(8)-new GestureTest().coast(16)) <= 1, "滑行距离不依赖刷新率");
         System.out.println("GestureTest PASS");

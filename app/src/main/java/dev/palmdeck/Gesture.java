@@ -59,8 +59,14 @@ final class Gesture {
         if (mode == Mode.TWO) {
             float change = Math.abs(nextSpan-span);
             double shift = Math.hypot(nextX-cx, nextY-cy);
-            if (change >= 6 && change > shift*1.15) mode = Mode.PINCH;
-            else if (shift >= 4 && shift >= change*.8f) mode = Mode.SCROLL;
+            // 按指针 ID 和落指位置比较。两指同向但起步快慢不一时，优先滚动。
+            float dx1 = (id == first ? ax : bx)-x1, dy1 = (id == first ? ay : by)-y1;
+            float dx2 = (id == first ? bx : ax)-x2, dy2 = (id == first ? by : ay)-y2;
+            double shorter = Math.min(Math.hypot(dx1,dy1),Math.hypot(dx2,dy2));
+            float dot = dx1*dx2 + dy1*dy2;
+            if (shift >= 4 && (shift >= change*.8f || shorter >= 2 && dot > 0)) mode = Mode.SCROLL;
+            // 一指先动时多留一点距离等第二指，明确反向捏合则尽早响应。
+            else if (change >= (shorter >= 2 && dot < 0 ? 10 : 24)) mode = Mode.PINCH;
             else {
                 if (shift >= SLOP || change >= SLOP) canRightClick = false;
                 return;
