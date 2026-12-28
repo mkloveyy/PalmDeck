@@ -79,10 +79,11 @@ public final class Integration implements Link.Listener {
     @Override public void editor(int action) { events.add("editor=" + action); }
     @Override public void quality(int mode) { events.add("mode=" + mode); }
     @Override public void clipboard(String text) { events.add("clipboard=" + text); }
-    @Override public void avc(byte[] au, int width, int height, boolean key) {
+    @Override public void avc(byte[] au, int width, int height, boolean key, Runnable ack) {
         boolean valid = width == 1920 && height == 1080 &&
                 Arrays.equals(au, new byte[]{0,0,0,1,(byte)(key ? 0x65 : 0x41)});
         events.add(valid ? "avc=" + key : "bad avc");
+        ack.run();
     }
     @Override public void inputOnly(boolean only) { events.add("only=" + only); }
     @Override public void soundState(boolean enabled) { events.add("audio=" + enabled); }

@@ -320,13 +320,13 @@ public class WorkspaceTest {
         callbacks.features();
         packets.clear();
         // 模拟切画质时先收到了没有关键帧的预测帧。
-        callbacks.avc(new byte[]{1},1920,1200,false);
+        callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
         ShadowLooper.idleMainLooper();
         assertArrayEquals(new byte[]{18,0},packets.removeFirst());
         assertTrue(packets.isEmpty());
         callbacks.frame(jpeg);
         assertArrayEquals(new byte[]{18,1},packets.removeFirst());
-        callbacks.avc(new byte[]{1},1920,1200,false);
+        callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
         ShadowLooper.idleMainLooper();
         assertArrayEquals(new byte[]{18,0},packets.removeFirst());
         callbacks.frame(jpeg);
@@ -356,6 +356,7 @@ public class WorkspaceTest {
         capture("data-saver");
         activity.showTools();
         capture("saver-tools");
+        assertNotNull(find(root,"已开启"));
         click("断开连接");
         reopen();
         connect();

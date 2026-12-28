@@ -12,6 +12,7 @@ public final class LinkTest extends Socket implements Link.Listener {
     private final DataOutputStream host = new DataOutputStream(new PipedOutputStream(input));
     private final BlockingQueue<byte[]> packets = new LinkedBlockingQueue<>();
     private final BlockingQueue<String> callbacks = new LinkedBlockingQueue<>();
+    private final BlockingQueue<Runnable> videoAcks = new LinkedBlockingQueue<>();
     private final BlockingQueue<String> stats = new LinkedBlockingQueue<>();
     private final CountDownLatch closed = new CountDownLatch(1);
     private static final String MAC = "100.100.10.1", PHONE = "100.100.10.2";
@@ -67,9 +68,10 @@ public final class LinkTest extends Socket implements Link.Listener {
         if (action < 2) Link.Listener.super.editor(action);
         else callbacks.add("editor " + action);
     }
-    @Override public void avc(byte[] au, int width, int height, boolean key) {
+    @Override public void avc(byte[] au, int width, int height, boolean key, Runnable ack) {
         check(width == 2560 && height == 1440);
         check(Arrays.equals(au, new byte[]{0,0,0,1,(byte)(key ? 0x65 : 0x41)}));
+        videoAcks.add(ack);
         callbacks.add("avc " + key);
     }
     @Override public void clipboard(String text) { callbacks.add("clipboard " + text); }
@@ -356,6 +358,10 @@ public final class LinkTest extends Socket implements Link.Listener {
             host.write(new byte[]{20,10,0,5,-96,(byte)key,0,0,0,5,0,0,0,1,(byte)(key == 1 ? 0x65 : 0x41)});
             host.flush();
             check(("avc " + (key == 1)).equals(event()));
+            // UI 尚未接纳画面时不能确认，且控制通道仍可发送消息。
+            client.requestCaret();
+            expect(16);
+            videoAcks.remove().run();
             expect(7);
         }
         client.codec(false);

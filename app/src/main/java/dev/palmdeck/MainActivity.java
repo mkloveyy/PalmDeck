@@ -658,10 +658,10 @@ public final class MainActivity extends Activity {
                 }
             });
         }
-        @Override public void avc(byte[] au, int width, int height, boolean key) {
+        @Override public void avc(byte[] au, int width, int height, boolean key, Runnable ack) {
             // 切源确认前保留旧流的预测帧链，若选择失败可继续观看；重连时只接收已确认的新来源。
             decoder.post(au, width, height, key, () -> session == this && pad != null && !pad.pure()
-                    && (!restoring || firstFrame));
+                    && (!restoring || firstFrame),ack);
         }
         private void confirmFrame() {
             if (session != this || pad == null || !firstFrame) return;
@@ -916,7 +916,7 @@ public final class MainActivity extends Activity {
         return box;
     }
 
-    private void action(LinearLayout box, String name, String state, Runnable run) {
+    private LinearLayout action(LinearLayout box, String name, String state, Runnable run) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(14),dp(9),dp(14),dp(9));
@@ -935,6 +935,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT);
         lp.topMargin = dp(6);
         box.addView(row,lp);
+        return row;
     }
 
     private void busy(String message, String failure, int timeout) {
@@ -967,8 +968,17 @@ public final class MainActivity extends Activity {
             box.addView(label(status + " · " + s.videoFailure,13,MUTED,false));
         }
         if (s.supportsSaver && !pad.pure()) {
-            action(box,"省流模式",s.qualityMode == 3 ? "已开 · 恢复自动" : "开启 · 优先文字",() -> {
-                s.link.quality(s.qualityMode == 3 ? 2 : 3);
+            boolean saving = s.qualityMode == 3;
+            Switch toggle = new Switch(this);
+            toggle.setChecked(saving);
+            toggle.setContentDescription("省流模式");
+            toggle.setThumbTintList(android.content.res.ColorStateList.valueOf(saving ? MINT : MUTED));
+            toggle.setTrackTintList(android.content.res.ColorStateList.valueOf(saving ? 0xff247965 : 0xff465457));
+            toggle.setPadding(dp(10),0,0,0);
+            LinearLayout row = action(box,"省流模式",saving ? "已开启" : "已关闭",toggle::toggle);
+            row.addView(toggle);
+            toggle.setOnCheckedChangeListener((button, enabled) -> {
+                s.link.quality(enabled ? 3 : 2);
                 dismissPanel();
             });
         }

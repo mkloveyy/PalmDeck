@@ -79,11 +79,11 @@ public class VideoDecoderTest {
     }
 
     @Test public void ignoreOldSessionAndRejectPredictionWithoutKey() {
-        decoder.post(IDR,1440,900,true,() -> false);
+        decoder.post(IDR,1440,900,true,() -> false,() -> {});
         ShadowLooper.idleMainLooper();
         assertEquals(1,root.getChildCount());
-        decoder.post(IDR,1440,900,false,() -> true);
-        decoder.post(IDR,1440,900,true,() -> true);
+        decoder.post(IDR,1440,900,false,() -> true,() -> {});
+        decoder.post(IDR,1440,900,true,() -> true,() -> {});
         ShadowLooper.idleMainLooper();
         assertEquals(1,fallback);
         assertEquals(0,ready);
@@ -91,7 +91,7 @@ public class VideoDecoderTest {
     }
 
     @Test public void surfaceTimeoutAndOldCallbacks() {
-        decoder.post(IDR,1440,900,true,() -> true);
+        decoder.post(IDR,1440,900,true,() -> true,() -> {});
         ShadowLooper.idleMainLooper();
         TextureView texture = (TextureView)root.getChildAt(0);
         TextureView.SurfaceTextureListener old = texture.getSurfaceTextureListener();
@@ -103,14 +103,34 @@ public class VideoDecoderTest {
         ShadowLooper.idleMainLooper(3,TimeUnit.SECONDS);
         assertEquals(0,fallback);
         assertEquals(0,ready);
-        decoder.post(IDR,1280,720,true,() -> true);
+        decoder.post(IDR,1280,720,true,() -> true,() -> {});
         ShadowLooper.idleMainLooper(3,TimeUnit.SECONDS);
         assertEquals(1,fallback);
         assertEquals(1,root.getChildCount());
     }
 
+    @Test public void pauseAcksUntilUiAndDecoderAreReady() {
+        int[] acks = {0};
+        Runnable ack = () -> acks[0]++;
+        for (int i = 0; i < 7; i++) {
+            decoder.post(IDR,1440,900,true,() -> true,ack);
+            if (i == 1) assertEquals(0,acks[0]);
+            if (i > 0) ShadowLooper.idleMainLooper();
+        }
+        assertEquals(5,acks[0]);
+        assertEquals(0,fallback);
+        decoder.reset();
+        assertEquals(7,acks[0]);
+        decoder.post(IDR,1440,900,true,() -> false,ack);
+        ShadowLooper.idleMainLooper();
+        assertEquals(8,acks[0]);
+        decoder.close();
+        decoder.post(IDR,1440,900,true,() -> true,ack);
+        assertEquals(9,acks[0]);
+    }
+
     @Test public void overloadFallsBackOnce() {
-        for (int i = 0; i < 40; i++) decoder.post(IDR,1440,900,true,() -> true);
+        for (int i = 0; i < 40; i++) decoder.post(IDR,1440,900,true,() -> true,() -> {});
         ShadowLooper.idleMainLooper(3,TimeUnit.SECONDS);
         assertEquals(1,fallback);
         assertEquals(0,ready);
@@ -153,7 +173,7 @@ public class VideoDecoderTest {
     }
 
     @Test public void videoAndJpegShareZoomGeometry() throws Exception {
-        decoder.post(IDR,1440,900,true,() -> true);
+        decoder.post(IDR,1440,900,true,() -> true,() -> {});
         ShadowLooper.idleMainLooper();
         TextureView texture = (TextureView)root.getChildAt(0);
         texture.layout(0,0,1200,800);

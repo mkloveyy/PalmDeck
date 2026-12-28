@@ -344,7 +344,7 @@ final class Pad extends View implements Gesture.Sink {
             paint.setTextSize(12*dp);
             // 只有 TextureView 确实渲染出画面后，videoFrame 才会设置尺寸。
             String codec = pure ? "仅键鼠" : frameWidth == 0 ? "等待画面" : displayingAvc() ? "H.264" : "JPEG";
-            String status = codec + " · " + metrics;
+            String status = (quality == 3 && !pure ? "省流中 · " : "") + codec + " · " + metrics;
             float width = paint.measureText(status);
             if (width > availableWidth()-12*dp) paint.setTextSize(Math.max(1,12*dp*(availableWidth()-12*dp)/width));
             c.drawText(status,leftEdge+availableWidth()/2,h+16*dp,paint);
@@ -437,11 +437,12 @@ final class Pad extends View implements Gesture.Sink {
 
     private void toolbarLabel(Canvas c,float start,float width,String text,boolean selected) {
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(selected ? 0xff1a4847 : 0xd516282d);
+        boolean saving = "省流".equals(text);
+        paint.setColor(saving ? MINT : selected ? 0xff1a4847 : 0xd516282d);
         c.drawRoundRect(start,0,start+width,42,21,21,paint);
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTextSize(13);
-        paint.setColor(selected ? MINT : 0xfff1f9f8);
+        paint.setColor(saving ? 0xff082922 : selected ? MINT : 0xfff1f9f8);
         c.drawText(text,start+width/2,25.5f,paint);
     }
 

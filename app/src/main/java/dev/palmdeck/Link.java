@@ -39,7 +39,7 @@ final class Link {
         default void editor(int action) { focus(action == 1 || action == 2); }
         default void editor(int action, int click) { editor(action); }
         default void quality(int mode) {}
-        default void avc(byte[] au, int width, int height, boolean key) {}
+        default void avc(byte[] au, int width, int height, boolean key, Runnable ack) { ack.run(); }
         default void clipboard(String text) {}
         default void sources(int[] kinds, long[] ids, String[] names) {}
         default void sourceChanged(boolean ok, float x, float y) {}
@@ -302,9 +302,9 @@ final class Link {
                         // 回退 JPEG 时，线上仍可能有至多两帧需要确认。
                         if (!stopped && avcEnabled && videoStops == 0) {
                             mediaFrames++;
-                            listener.avc(au, w, h, keyFrame);
-                        }
-                        enqueue(new byte[]{7});
+                            // Mac 最多保留两个未确认帧。等手机接纳后再确认，网络线程仍能处理控制消息。
+                            listener.avc(au, w, h, keyFrame, () -> enqueue(new byte[]{7}));
+                        } else enqueue(new byte[]{7});
                         break;
                     case 21:
                         int count = in.readUnsignedShort();

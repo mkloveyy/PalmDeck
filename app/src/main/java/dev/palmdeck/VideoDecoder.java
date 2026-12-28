@@ -18,7 +18,9 @@ import java.util.function.BooleanSupplier;
 // 每次切源都更换 Surface。旧解码器晚到的输出绝不能确认为新窗口的第一帧。
 final class VideoDecoder {
     private static final String AVC = MediaFormat.MIMETYPE_VIDEO_AVC;
-    private static final int LIMIT = 10, TIMEOUT_MS = 2500;
+    private static final int LIMIT = 10, PAUSE_AT = 6, TIMEOUT_MS = 2500;
+    // Mac 同时最多有两帧在途，每帧最大 6 MiB。
+    private static final int POST_LIMIT = 2 * (1 + 6);
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final AtomicInteger posted = new AtomicInteger();
     private FrameLayout root;
@@ -61,18 +63,26 @@ final class VideoDecoder {
     }
 
     // 网络线程和解码器两侧均限制积压。丢弃任意 P 帧会让其后的引用失效。
-    void post(byte[] au, int width, int height, boolean key, BooleanSupplier accept) {
-        if (disabled) return;
+    void post(byte[] au, int width, int height, boolean key, BooleanSupplier accept, Runnable ack) {
+        if (disabled) { ack.run(); return; }
         // 限制帧数，也限制高分辨率 IDR 在 UI 消息队列里占用的字节数。
         int weight = 1 + au.length / (1024*1024);
         int count = posted.addAndGet(weight);
-        if (count > LIMIT) {
-            if (count-weight <= LIMIT) ui.post(() -> fail("画面队列已满"));
+        if (count > POST_LIMIT) {
+            ack.run();
+            if (count-weight <= POST_LIMIT) ui.post(() -> fail("画面队列已满"));
             return;
         }
         ui.post(() -> {
             posted.addAndGet(-weight);
-            if (!disabled && pad != null && accept.getAsBoolean()) offer(au,width,height,key);
+            if (!disabled && pad != null && accept.getAsBoolean()) {
+                offer(au,width,height,key);
+                if (stream != null && stream.outstanding >= PAUSE_AT) {
+                    stream.held.add(ack);
+                    return;
+                }
+            }
+            ack.run();
         });
     }
 
@@ -110,6 +120,7 @@ final class VideoDecoder {
         if (old == null) return;
         stream = null;
         old.retired = true;
+        old.resumeSender();
         ui.removeCallbacks(old.timeout);
         old.texture.setSurfaceTextureListener(null);
         root.removeView(old.texture);
@@ -167,6 +178,11 @@ final class VideoDecoder {
         boolean visible;
         final Runnable timeout = () -> failIfCurrent(visible ? "解码停滞" : "首帧超时");
         int outstanding;
+        // UI 线程持有回执，解码追上或切源、回退时全部放行。
+        final ArrayDeque<Runnable> held = new ArrayDeque<>();
+        void resumeSender() {
+            while (!held.isEmpty()) held.removeFirst().run();
+        }
         volatile boolean retired, rendered;
         // 以下队列及编解码器只在工作线程使用。
         final ArrayDeque<byte[]> frames = new ArrayDeque<>();
@@ -258,6 +274,7 @@ final class VideoDecoder {
             ui.post(() -> {
                 if (stream != this) return;
                 outstanding -= completed;
+                if (outstanding < PAUSE_AT) resumeSender();
                 if (visible) {
                     ui.removeCallbacks(timeout);
                     if (outstanding > 0) ui.postDelayed(timeout,TIMEOUT_MS);
