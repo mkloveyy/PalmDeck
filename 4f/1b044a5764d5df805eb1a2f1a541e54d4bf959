@@ -1,0 +1,41 @@
+tests/DisplayWakeTest.swift
+  s_de6c90f1991906::t_7edf86534a693d 54,59
+  s_de6c90f1991906::t_2a14b8a237a192 1-53,55-58,60-64
+mac/Info.plist
+  s_de6c90f1991906::t_7edf86534a693d 9-10
+tests/run.sh
+  s_de6c90f1991906::t_2a14b8a237a192 14-15
+  s_495f6146ef8c6b::t_935bf623fe65d9 13
+mac/Desktop.swift
+  s_de6c90f1991906::t_7edf86534a693d 4,48-68,72-78,137-148,341-344
+mac/Sources.swift
+  s_de6c90f1991906::t_7edf86534a693d 31
+README.md
+  s_de6c90f1991906::t_8c6f4779879319 19-21,78,146
+README.en.md
+  s_de6c90f1991906::t_8c6f4779879319 11-13,128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "4f1b044a5764d5df805eb1a2f1a541e54d4bf959",
+  "prompts": {},
+  "sessions": {
+    "s_495f6146ef8c6b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b148-0064-78c2-9834-d8cd61a68df1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    },
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
