@@ -10,7 +10,7 @@ Control your Mac from an Android phone over Tailscale. In landscape, the whole s
 
 ## Try 0.5.x from source
 
-**Use 0.5.2 on both devices.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
+**Use Mac 0.5.2 with Android 0.5.3.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
 
 The downloads above are **Android 0.4.2 and Mac 0.4.1**. To try the features below, [build both apps from source](#build-and-test). You can still connect to a 0.4.x device using JPEG. Keep your existing signing keys, addresses and app data to preserve pairings.
 
@@ -18,7 +18,7 @@ The downloads above are **Android 0.4.2 and Mac 0.4.1**. To try the features bel
 
 | Feature | How to try it |
 | --- | --- |
-| H.264 video | On Android 10 or later, PalmDeck tries hardware H.264 when both devices support it. HD can reach 30 fps at up to 2560 pixels on the long edge. Android 9 uses JPEG, which also serves as the fallback if hardware encoding or decoding fails. |
+| H.264 video | On Android 10 or later, PalmDeck tries hardware H.264 when both devices support it. HD can reach 30 fps at up to 2560 pixels on the long edge. Android 9 uses JPEG, which also serves as the fallback if hardware encoding or decoding fails. Android 0.5.3 retries decoding once after receiving a JPEG and shows the failure reason in session tools. |
 | Data saver | Enable **省流模式** in session tools on 0.5.2. The phone remembers your choice. Video targets 1.6 Mbps, with H.264 up to 1920 pixels on the long edge at 12 fps. JPEG fallback also uses a byte budget. Audio adds traffic separately. |
 | Live usage | The bottom bar shows the displayed codec, incoming fps, combined send and receive rate, total data for this connection and round-trip time. Use **实时流量与性能** to hide it. Totals reset on reconnect and include audio and control messages. They exclude tunnel and TCP/IP overhead and retransmissions. |
 | Automatic quality | A 0.5.0 session starts in **自动**. PalmDeck adjusts resolution and frame rate as frame delivery slows down or recovers. Tap the quality button to cycle through **高清** (HD), **流畅** (Smooth) and **自动** (Auto). |

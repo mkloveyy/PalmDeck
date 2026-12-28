@@ -54,6 +54,17 @@ public class VideoDecoderTest {
         return field.get(object);
     }
 
+    @Test public void laterOutputRetiresSkippedFrames() {
+        var pending = new java.util.ArrayDeque<Long>();
+        pending.add(20L);
+        pending.add(40L);
+        pending.add(60L);
+        assertEquals(2,VideoDecoder.retire(pending,40L));
+        assertEquals(0,VideoDecoder.retire(pending,40L));
+        assertEquals(1,VideoDecoder.retire(pending,60L));
+        assertTrue(pending.isEmpty());
+    }
+
     @Test public void parameterSets() {
         MediaFormat format = new MediaFormat();
         assertEquals(13,VideoDecoder.configure(format,IDR));

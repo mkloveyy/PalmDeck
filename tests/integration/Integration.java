@@ -349,6 +349,14 @@ public final class Integration implements Link.Listener {
             trusted.videoRendered();
             trusted.codec(false);
             expect("frame");
+            // 用户切换画质时硬解异常。以 JPEG 分隔新旧流，从关键帧重试。
+            trusted.codec(true);
+            expect("avc=true");
+            expect("avc=false");
+            expect("avc=false");
+            trusted.videoRendered();
+            trusted.codec(false);
+            expect("frame");
             switchSource(trusted, 2, 0xf1234567L, "frame");
             trusted.selectSource(2, 404); // 窗口已关闭，仍可操作原来源
             expect("source refused");

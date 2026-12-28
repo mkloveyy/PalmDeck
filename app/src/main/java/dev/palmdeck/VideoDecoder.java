@@ -27,6 +27,11 @@ final class VideoDecoder {
     private volatile boolean disabled;
     private Stream stream;
     private Handler worker;
+    private final boolean compatible;
+    String failure;
+
+    VideoDecoder() { this(false); }
+    VideoDecoder(boolean compatible) { this.compatible = compatible; }
 
     static boolean supported() {
         try { return hardware(0,0) != null; }
@@ -62,7 +67,7 @@ final class VideoDecoder {
         int weight = 1 + au.length / (1024*1024);
         int count = posted.addAndGet(weight);
         if (count > LIMIT) {
-            if (count-weight <= LIMIT) ui.post(this::fail);
+            if (count-weight <= LIMIT) ui.post(() -> fail("画面队列已满"));
             return;
         }
         ui.post(() -> {
@@ -75,7 +80,7 @@ final class VideoDecoder {
         if (stream == null || stream.width != width || stream.height != height) {
             reset();
             if (!key || width < 2 || height < 2 || width > 2560 || height > 2560 ||
-                    ((width | height) & 1) != 0) { fail(); return; }
+                    ((width | height) & 1) != 0) { fail("缺少新画面的关键帧"); return; }
             if (worker == null) {
                 HandlerThread thread = new HandlerThread("PalmDeck-AVC");
                 thread.start();
@@ -112,8 +117,9 @@ final class VideoDecoder {
         if (old.visible) pad.videoFrame(0,0);
     }
 
-    private void fail() {
+    private void fail(String reason) {
         if (disabled) return;
+        failure = reason;
         close();
         if (fallback != null) fallback.run();
     }
@@ -144,17 +150,28 @@ final class VideoDecoder {
         throw new IllegalArgumentException();
     }
 
+    // Mac 禁用了画面重排。若硬解跳过某一帧，后续输出也代表更早的输入已处理。
+    static int retire(ArrayDeque<Long> timestamps, long pts) {
+        int count = 0;
+        while (!timestamps.isEmpty() && timestamps.peekFirst() <= pts) {
+            timestamps.removeFirst();
+            count++;
+        }
+        return count;
+    }
+
     private final class Stream extends MediaCodec.Callback implements TextureView.SurfaceTextureListener {
         final int width, height;
         final TextureView texture = new TextureView(root.getContext());
         final Matrix previous = new Matrix(), transform = new Matrix();
-        final Runnable timeout = this::failIfCurrent;
         boolean visible;
+        final Runnable timeout = () -> failIfCurrent(visible ? "解码停滞" : "首帧超时");
         int outstanding;
         volatile boolean retired, rendered;
         // 以下队列及编解码器只在工作线程使用。
         final ArrayDeque<byte[]> frames = new ArrayDeque<>();
         final ArrayDeque<Integer> slots = new ArrayDeque<>();
+        final ArrayDeque<Long> timestamps = new ArrayDeque<>();
         int queuedBytes;
         MediaCodec codec;
         Surface output;
@@ -167,15 +184,16 @@ final class VideoDecoder {
             texture.setSurfaceTextureListener(this);
         }
 
-        private void failIfCurrent() { if (stream == this) fail(); }
+        private void failIfCurrent(String reason) { if (stream == this) fail(reason); }
+        private void report(String reason) { ui.post(() -> failIfCurrent(reason)); }
 
         void offer(byte[] au) {
-            if (++outstanding > LIMIT) { fail(); return; }
+            if (++outstanding > LIMIT) { fail("解码积压"); return; }
             if (outstanding == 1) ui.postDelayed(timeout,TIMEOUT_MS);
             worker.post(() -> {
                 if (retired) return;
                 queuedBytes += au.length;
-                if (queuedBytes > 12*1024*1024) { ui.post(this::failIfCurrent); return; }
+                if (queuedBytes > 12*1024*1024) { report("视频缓冲区已满"); return; }
                 frames.add(au);
                 pump();
             });
@@ -189,19 +207,21 @@ final class VideoDecoder {
                 if (retired) return;
                 try {
                     MediaCodecInfo info = hardware(width,height);
-                    if (info == null) { ui.post(this::failIfCurrent); return; }
+                    // 部分设备对非整块尺寸的预检较严。重试仍仅使用硬解，由 configure 确认。
+                    if (info == null && compatible) info = hardware(0,0);
+                    if (info == null) { report("不支持 " + width + "×" + height); return; }
                     MediaFormat format = MediaFormat.createVideoFormat(AVC,width,height);
                     offset = configure(format,frames.getFirst());
                     // 文字密集的首帧可能大于设备按平均码率估计的输入缓冲区。
                     format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(2*1024*1024,frames.getFirst().length));
-                    if (Build.VERSION.SDK_INT >= 30 && info.getCapabilitiesForType(AVC)
+                    if (!compatible && Build.VERSION.SDK_INT >= 30 && info.getCapabilitiesForType(AVC)
                             .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency))
                         format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
                     codec = MediaCodec.createByCodecName(info.getName());
                     codec.setCallback(this,worker);
                     codec.configure(format,output,null,0);
                     codec.start();
-                } catch (IOException | RuntimeException e) { ui.post(this::failIfCurrent); }
+                } catch (IOException | RuntimeException e) { report("初始化失败 " + width + "×" + height); }
             });
         }
 
@@ -218,9 +238,11 @@ final class VideoDecoder {
                 int size = au.length-offset;
                 try {
                     codec.getInputBuffer(index).put(au,offset,size);
-                    codec.queueInputBuffer(index,0,size,System.nanoTime()/1000,0);
+                    long pts = System.nanoTime()/1000;
+                    codec.queueInputBuffer(index,0,size,pts,0);
+                    timestamps.addLast(pts);
                     offset = 0;
-                } catch (RuntimeException e) { ui.post(this::failIfCurrent); return; }
+                } catch (RuntimeException e) { report("视频帧输入失败"); return; }
             }
         }
 
@@ -230,10 +252,12 @@ final class VideoDecoder {
             try {
                 if (display) rendered = true;
                 codec.releaseOutputBuffer(index,display);
-            } catch (RuntimeException e) { ui.post(this::failIfCurrent); return; }
-            if (display) ui.post(() -> {
+            } catch (RuntimeException e) { report("画面输出失败"); return; }
+            if (!display) return;
+            int completed = retire(timestamps,info.presentationTimeUs);
+            ui.post(() -> {
                 if (stream != this) return;
-                outstanding--;
+                outstanding -= completed;
                 if (visible) {
                     ui.removeCallbacks(timeout);
                     if (outstanding > 0) ui.postDelayed(timeout,TIMEOUT_MS);
@@ -241,11 +265,11 @@ final class VideoDecoder {
             });
         }
 
-        @Override public void onError(MediaCodec codec, MediaCodec.CodecException e) { ui.post(this::failIfCurrent); }
+        @Override public void onError(MediaCodec codec, MediaCodec.CodecException e) { report("解码器错误 " + e.getErrorCode()); }
         @Override public void onOutputFormatChanged(MediaCodec codec, MediaFormat format) { }
         @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int w, int h) { }
         @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-            ui.post(this::failIfCurrent);
+            report("显示表面已关闭");
             return true;
         }
         @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {

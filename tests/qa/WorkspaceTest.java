@@ -315,6 +315,27 @@ public class WorkspaceTest {
         checkScreenshots(false,false);
     }
 
+    @Test public void videoFailureRetriesOnlyAfterJpegAndOnlyOnce() throws Exception {
+        field(Link.class,"features").setBoolean(link,true);
+        callbacks.features();
+        packets.clear();
+        // 模拟切画质时先收到了没有关键帧的预测帧。
+        callbacks.avc(new byte[]{1},1920,1200,false);
+        ShadowLooper.idleMainLooper();
+        assertArrayEquals(new byte[]{18,0},packets.removeFirst());
+        assertTrue(packets.isEmpty());
+        callbacks.frame(jpeg);
+        assertArrayEquals(new byte[]{18,1},packets.removeFirst());
+        callbacks.avc(new byte[]{1},1920,1200,false);
+        ShadowLooper.idleMainLooper();
+        assertArrayEquals(new byte[]{18,0},packets.removeFirst());
+        callbacks.frame(jpeg);
+        assertTrue(packets.isEmpty());
+        assertFalse(pad.displayingAvc());
+        activity.showTools();
+        assertNotNull(find(root,"上次硬解中断 · 缺少新画面的关键帧"));
+    }
+
     @Test public void saverRequiresConfirmationAndPersists() throws Exception {
         field(Link.class,"features").setBoolean(link,true);
         callbacks.features();

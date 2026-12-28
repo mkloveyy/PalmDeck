@@ -541,7 +541,9 @@ public final class MainActivity extends Activity {
         boolean features, pairedSession, supportsSaver;
         int qualityMode = 2;
         final EditorFocus editorFocus = new EditorFocus();
-        final VideoDecoder decoder = new VideoDecoder();
+        volatile VideoDecoder decoder = new VideoDecoder();
+        boolean retryVideo, videoRetried;
+        String videoFailure;
         long clipboardUntil;
         long connectedAt;
         int kind;
@@ -608,15 +610,7 @@ public final class MainActivity extends Activity {
                 pad = new Pad(MainActivity.this, link, x, y);
                 pad.safeEdges(left, right);
                 root.addView(pad);
-                decoder.attach(root, pad, () -> {
-                    if (session != this) return;
-                    link.videoRendered();
-                    confirmFrame();
-                }, () -> {
-                    if (session != this) return;
-                    link.codec(false);
-                    tip("硬件解码不可用，已请求切换到 JPEG");
-                });
+                attachDecoder();
                 pad.requestFocus();
                 if (!deferVideo) {
                     pad.restoreView(savedView);
@@ -633,6 +627,20 @@ public final class MainActivity extends Activity {
                 immersive();
             });
         }
+        private void attachDecoder() {
+            decoder.attach(root, pad, () -> {
+                if (session != this) return;
+                link.videoRendered();
+                confirmFrame();
+            }, () -> {
+                if (session != this) return;
+                videoFailure = decoder.failure;
+                retryVideo = !videoRetried;
+                link.codec(false);
+                if (!retryVideo) tip("已切换到 JPEG · " + videoFailure);
+            });
+        }
+
         @Override public void frame(byte[] jpeg) {
             Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg,0,jpeg.length);
             if (bitmap == null) return;
@@ -640,6 +648,14 @@ public final class MainActivity extends Activity {
                 if (session != this || pad == null || ((waitingSource || restoring) && !firstFrame)) return;
                 pad.frame(bitmap);
                 confirmFrame();
+                // 等 JPEG 分隔两条预测帧链，避免重试时将旧流在途 P 帧交给新解码器。
+                if (retryVideo && !pad.pure()) {
+                    retryVideo = false;
+                    videoRetried = true;
+                    decoder = new VideoDecoder(true);
+                    attachDecoder();
+                    link.codec(true);
+                }
             });
         }
         @Override public void avc(byte[] au, int width, int height, boolean key) {
@@ -946,6 +962,10 @@ public final class MainActivity extends Activity {
         detail.setEllipsize(TextUtils.TruncateAt.END);
         detail.setPadding(dp(3),0,dp(3),dp(6));
         box.addView(detail);
+        if (s.videoFailure != null) {
+            String status = pad.displayingAvc() ? "H.264 已恢复" : "上次硬解中断";
+            box.addView(label(status + " · " + s.videoFailure,13,MUTED,false));
+        }
         if (s.supportsSaver && !pad.pure()) {
             action(box,"省流模式",s.qualityMode == 3 ? "已开 · 恢复自动" : "开启 · 优先文字",() -> {
                 s.link.quality(s.qualityMode == 3 ? 2 : 3);
