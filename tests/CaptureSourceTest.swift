@@ -1,4 +1,6 @@
 import CoreGraphics
+import CoreImage
+import ImageIO
 import Foundation
 
 // 只使用模拟窗口元数据和纯坐标转换，不枚举真实窗口、不启动录屏或发送键鼠事件。
@@ -66,6 +68,19 @@ enum CaptureSourceTest {
         precondition(Desktop.shortcutFlags(key: 31, flags: 16) == nil)
         precondition(Desktop.shortcutFlags(key: 255, flags: 1) == nil)
         let desktop = Desktop()
+        let image = CIFilter(name: "CIRandomGenerator")!.outputImage!.cropped(
+            to: CGRect(x: 0, y: 0, width: 1600, height: 1000))
+        let saver = VideoProfile(hd: false, h264: false, saver: true)
+        let pair = desktop.jpeg(image, profile: saver)!
+        func width(_ data: Data) -> Int {
+            let source = CGImageSourceCreateWithData(data as CFData, nil)!
+            return CGImageSourceCreateImageAtIndex(source, 0, nil)!.width
+        }
+        precondition(width(pair.preview) == 896 && width(pair.detail!) == 1600)
+        precondition(pair.preview.count < pair.detail!.count)
+        let small = image.cropped(to: CGRect(x: 0, y: 0, width: 160, height: 100))
+        precondition(desktop.jpeg(small, profile: saver)?.detail == nil)
+        print("JPEG 运动预览与静止清晰图通过", pair.preview.count, pair.detail!.count)
         for (kind, id) in [(UInt8(0), UInt32(0)), (0, 1), (1, 0), (2, 5), (3, 1)] {
             var accepted: Bool?
             desktop.chooseSource(kind: kind, id: id) { accepted = $0 }

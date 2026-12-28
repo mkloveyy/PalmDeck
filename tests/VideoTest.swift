@@ -54,7 +54,8 @@ enum VideoTest {
         print("自适应降档与恢复、手动档、H.264 Annex-B 和异常输入测试通过")
 
         let w = 640, h = 360
-        guard let encoder = VideoEncoder(width: w, height: h, profile: high) else {
+        guard let encoder = VideoEncoder(width: w, height: h, profile: high)
+            ?? VideoEncoder(width: w, height: h, profile: high, lowDelay: false) else {
             print("无可用 H.264 硬件编码器，跳过硬件合成测试")
             return
         }

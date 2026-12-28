@@ -18,6 +18,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var saver = false
     private var budget = VideoBudget()
     private var resumeEncoding: DispatchWorkItem?
+    private var jpegDetail: DispatchWorkItem?
     private var active: SCStream?
     private var filter: SCContentFilter?
     private var ready = false
@@ -393,9 +394,32 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    private func jpeg(_ image: CIImage, profile: VideoProfile) -> Data? {
+    // JPEG 不能传帧间差异。滚动时先送小图，静止后补一张原分辨率文字。
+    func jpeg(_ image: CIImage, profile: VideoProfile) -> (preview: Data, detail: Data?)? {
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        return context.jpegRepresentation(of: image, colorSpace: colorSpace, options: [quality: profile.jpegQuality])
+        guard let full = context.jpegRepresentation(of: image, colorSpace: colorSpace,
+                                                    options: [quality: profile.jpegQuality]) else { return nil }
+        let longest = max(image.extent.width, image.extent.height)
+        let scale = (profile.bitrate <= 2_500_000 ? 896.0 : 1152.0) / longest
+        guard full.count > min(100_000, profile.bitrate / 32), scale < 1 else { return (full, nil) }
+        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: true)
+        guard let preview = context.jpegRepresentation(of: small, colorSpace: colorSpace,
+                                                        options: [quality: 0.48]), preview.count < full.count
+        else { return (full, nil) }
+        return (preview, full)
+    }
+
+    private func restoreDetail(_ data: Data, current: Encoding) {
+        let work = DispatchWorkItem { [weak self, weak current] in
+            guard let self, let current, self.encoding === current, !self.busy, self.choosing == nil,
+                  self.frameLock.withLock({ self.pending == nil }) else { return }
+            self.jpegDetail = nil
+            self.budget.charge(bytes: data.count, profile: current.profile, now: ProcessInfo.processInfo.systemUptime)
+            self.onFrame?(data)
+        }
+        jpegDetail = work
+        let delay = max(0.45, budget.delay(now: ProcessInfo.processInfo.systemUptime))
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -408,6 +432,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func replaceEncoding(_ next: Encoding?) {
+        jpegDetail?.cancel()
+        jpegDetail = nil
         resumeEncoding?.cancel()
         resumeEncoding = nil
         if encoding?.stream !== next?.stream || encoding?.profile.h264 != next?.profile.h264 {
@@ -442,6 +468,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
             unsent = nil
         }
         guard resumeEncoding == nil, frameLock.withLock({ pending != nil }) else { return }
+        jpegDetail?.cancel()
+        jpegDetail = nil
         let delay = budget.delay(now: ProcessInfo.processInfo.systemUptime)
         if delay > 0 {
             let resume = DispatchWorkItem { [weak self, weak current] in
@@ -464,7 +492,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
             if h264 && encoded == nil {
                 // 瞬时丢帧后重建一次，从 IDR 开始新的预测链。
                 current.encoder = nil
-                current.encoder = VideoEncoder(width: config.width, height: config.height, profile: current.profile)
+                current.encoder = VideoEncoder(width: config.width, height: config.height, profile: current.profile,
+                                               lowDelay: false)
                 encoded = current.encoder?.encode(pixels)
             }
             let packet = encoded
@@ -473,14 +502,15 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.busy = false
                 defer { self.drain() }
                 guard self.encoding === current else { return }
-                let bytes = packet?.data.count ?? jpeg?.count ?? 0
+                let bytes = packet?.data.count ?? jpeg?.preview.count ?? 0
                 self.budget.charge(bytes: bytes, profile: current.profile, now: ProcessInfo.processInfo.systemUptime)
                 if let encoded = packet {
                     if self.onH264 != nil { self.unsent = encoded }
                 } else {
                     if let jpeg {
                         self.lastFrame = config
-                        self.onFrame?(jpeg)
+                        self.onFrame?(jpeg.preview)
+                        if let detail = jpeg.detail { self.restoreDetail(detail, current: current) }
                     }
                     if h264 {
                         self.hardwareFailed = true

@@ -69,26 +69,35 @@ final class VideoEncoder {
     private let duration: CMTime
     private var first = true
 
-    init?(width: Int, height: Int, profile: VideoProfile) {
+    init?(width: Int, height: Int, profile: VideoProfile, lowDelay: Bool = true) {
         guard profile.h264, (2...2560).contains(width), (2...2560).contains(height),
               width.isMultiple(of: 2), height.isMultiple(of: 2) else { return nil }
         var encoder: VTCompressionSession?
-        let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary
+        var spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
+        if lowDelay { spec[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
         guard VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
-                                         codecType: kCMVideoCodecType_H264, encoderSpecification: spec,
+                                         codecType: kCMVideoCodecType_H264, encoderSpecification: spec as CFDictionary,
                                          imageBufferAttributes: nil, compressedDataAllocator: nil,
                                          outputCallback: nil, refcon: nil, compressionSessionOut: &encoder) == noErr,
               let encoder else { return nil }
         let options: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
-            kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_Baseline_AutoLevel,
+            kVTCompressionPropertyKey_ProfileLevel: lowDelay ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_H264_Baseline_AutoLevel,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ExpectedFrameRate: profile.fps,
             kVTCompressionPropertyKey_MaxKeyFrameInterval: profile.fps * 8,
             kVTCompressionPropertyKey_AverageBitRate: profile.bitrate
         ]
-        guard VTSessionSetProperties(encoder, propertyDictionary: options as CFDictionary) == noErr,
-              VTCompressionSessionPrepareToEncodeFrames(encoder) == noErr else {
+        guard VTSessionSetProperties(encoder, propertyDictionary: options as CFDictionary) == noErr else {
+            VTCompressionSessionInvalidate(encoder)
+            return nil
+        }
+        // 向编码器请求短时码率限制。部分硬件不支持，外层仍按实际字节数调度。
+        if lowDelay {
+            _ = VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_DataRateLimits,
+                                     value: [Double(profile.bitrate) / 8, 0.5] as CFArray)
+        }
+        guard VTCompressionSessionPrepareToEncodeFrames(encoder) == noErr else {
             VTCompressionSessionInvalidate(encoder)
             return nil
         }
