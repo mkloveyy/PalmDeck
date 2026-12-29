@@ -1,10 +1,10 @@
 # 用 Android 手机操作 Mac，怎么选？
 
-[回到 PalmDeck](README.md) · [下载 0.7.1](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.1) · [提交更正](https://github.com/mkloveyy/PalmDeck/issues/new)
+[回到 PalmDeck](README.md) · [下载 0.7.2](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.2) · [提交更正](https://github.com/mkloveyy/PalmDeck/issues/new)
 
 **想单手操作自己那台 Mac？** 如果两端都在用 Tailscale，可以试试 PalmDeck。竖屏时在上半屏看桌面，拇指在下半屏滑动，指尖不会挡住要点的按钮。横过手机，整块屏幕都能当触控板。坐回电脑前，还能关掉画面，继续用手机控制键鼠。
 
-**先看使用条件。** 本页以 Android 0.5.8 连接 Mac 0.7.1 为主，另支持[从另一台 Mac 控制](README.md#用另一台-mac-连接)。需要 Android 9+、macOS 14+，两端都要安装 Tailscale。[Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.1/PalmDeck-0.5.8.apk) 可覆盖安装。[Mac 通用包](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.1/PalmDeck-0.7.1-macOS-universal.zip) 支持 Intel 和 Apple 芯片，采用本地签名，未经 Apple 公证。共享画面需要录屏和辅助功能权限。只用键鼠时，Mac 可以只授予辅助功能权限。
+**先看使用条件。** 本页以 Android 0.5.8 连接 Mac 0.7.2 为主，另支持[从另一台 Mac 控制](README.md#用另一台-mac-连接)。需要 Android 9+、macOS 14+，两端都要安装 Tailscale。[Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.2/PalmDeck-0.5.8.apk) 可覆盖安装。[Mac 通用包](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.2/PalmDeck-0.7.2-macOS-universal.zip) 支持 Intel 和 Apple 芯片，采用本地签名，未经 Apple 公证。共享画面需要录屏和辅助功能权限。只用键鼠时，Mac 可以只授予辅助功能权限。
 
 ## 按需求选
 

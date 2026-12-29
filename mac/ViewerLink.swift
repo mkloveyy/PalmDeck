@@ -36,7 +36,9 @@ final class ViewerLink: ObservableObject {
     @Published private(set) var stats = "等待首帧"
     @Published private(set) var paired = false
     @Published private(set) var applied: MacStream?
-    @Published var routeCommandTab = false
+    enum KeyboardMode { case local, commandTab, full }
+    @Published var keyboardMode = KeyboardMode.local
+    @Published var keyboardEngaged = false
     @Published private(set) var supportsAppSwitch = false
     var canSwitchApps: Bool { ready && source.kind != 2 && supportsAppSwitch && pendingSource == nil }
     @Published var remoteInput = false
@@ -60,9 +62,9 @@ final class ViewerLink: ObservableObject {
     @Published private(set) var quality = MacStream.office
     private var fixed: MacStream?
     var expandedRates: Bool { !live || supportsAppSwitch }
-    func tabUnavailable() {
-        routeCommandTab = false
-        let hint = "⌘Tab 未启用，请检查控制端辅助功能权限，或用 ⌥Tab 切换远程应用。"
+    func keyboardUnavailable() {
+        keyboardMode = .local
+        let hint = "未能接管快捷键，请检查控制端的辅助功能权限。仍可用 ⌥Tab 切换远程应用。"
         message = hint
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             if self?.message == hint { self?.message = "" }
@@ -204,6 +206,7 @@ final class ViewerLink: ObservableObject {
         sound = false
         permissions = 0
         modern = false
+        keyboardMode = .local
         supportsAppSwitch = false
         ready = false
         applied = nil
@@ -234,7 +237,6 @@ final class ViewerLink: ObservableObject {
         attempts = 0
         address = nil
         fixed = nil
-        routeCommandTab = false
         source = .main
         busy = false
         live = false
@@ -273,6 +275,7 @@ final class ViewerLink: ObservableObject {
     func select(_ choice: ViewerSource) {
         guard modern, pendingSource == nil, !confirmFrame, sources.contains(choice) else { return }
         if canSwitchApps { input([13,55,8]) }
+        if keyboardMode == .full { keyboardMode = .local }
         pendingSource = choice
         message = "正在切换画面…"
         var id = choice.id.bigEndian
