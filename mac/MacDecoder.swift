@@ -1,13 +1,40 @@
 import VideoToolbox
 import CoreImage
 import ImageIO
+import QuartzCore
+
+// H.264 保留解码器的像素缓冲区，只有 JPEG 或旧显示路径才使用 CGImage。
+final class ViewerFrame {
+    let pixels: CVPixelBuffer?
+    let bitmap: CGImage?
+    let width: Int, height: Int
+    let decodedAt = CACurrentMediaTime()
+
+    // Core Image 原点在左下，Metal 纹理按从上到下排列。
+    static func metalImage(_ pixels: CVPixelBuffer) -> CIImage {
+        CIImage(cvPixelBuffer: pixels).oriented(.downMirrored)
+    }
+
+    init(_ pixels: CVPixelBuffer) {
+        self.pixels = pixels
+        bitmap = nil
+        width = CVPixelBufferGetWidth(pixels)
+        height = CVPixelBufferGetHeight(pixels)
+    }
+    init(_ bitmap: CGImage) {
+        self.bitmap = bitmap
+        pixels = nil
+        width = bitmap.width
+        height = bitmap.height
+    }
+}
 
 // One serial decoder per connection. No frame or desktop data is persisted.
 final class MacDecoder {
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
     private var parameters: [Data] = []
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
     private(set) var hardware = false
 
     deinit { if let session { VTDecompressionSessionInvalidate(session) } }
@@ -53,6 +80,12 @@ final class MacDecoder {
     private final class Frame { var buffer: CVPixelBuffer? }
 
     func decode(_ data: Data, width: Int, height: Int, limit: Int = 2560) -> CGImage? {
+        guard let pixels = decodePixels(data, width: width, height: height, limit: limit) else { return nil }
+        let image = CIImage(cvPixelBuffer: pixels)
+        return context.createCGImage(image, from: image.extent)
+    }
+
+    func decodePixels(_ data: Data, width: Int, height: Int, limit: Int) -> CVPixelBuffer? {
         guard min(width,height) >= 2, MacStream.validSize(width, height, limit: limit),
               data.count <= 6 * 1024 * 1024 else { return nil }
         let prefix = Data([0,0,0,1])
@@ -95,8 +128,6 @@ final class MacDecoder {
             status, _, image, _, _ in
             if status == noErr { result.buffer = image }
         }
-        guard rc == noErr, let pixels = result.buffer else { return nil }
-        let image = CIImage(cvPixelBuffer: pixels)
-        return context.createCGImage(image, from: image.extent)
+        return rc == noErr ? result.buffer : nil
     }
 }

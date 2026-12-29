@@ -49,9 +49,10 @@ final class ViewerController: NSObject, ObservableObject, NSWindowDelegate {
 
 private struct StreamChooser: View {
     @ObservedObject var link: ViewerLink
+    var details = false
     private var autoLimit: Bool { link.automatic && link.supportsClarity }
     private var stream: MacStream { autoLimit ? link.ceiling : link.quality }
-    private var maxRate: Int { link.supportsClarity ? 15 : (link.expandedRates ? 12 : 10) }
+    private var maxRate: Int { link.wideRate ? 30 : (link.supportsClarity ? 15 : (link.expandedRates ? 12 : 10)) }
     private var presets: [(String,MacStream)] {
         var options: [(String,MacStream)] = [("省流",MacStream(2,15,1920)!),("开发",MacStream(4,20,2560)!),
                                             ("办公",.office),("高清",MacStream.standard.legacy)]
@@ -71,7 +72,7 @@ private struct StreamChooser: View {
                 if autoLimit {
                     Text("上限 \(stream.mbps) Mbps · \(stream.fps) fps").foregroundStyle(.secondary)
                 } else {
-                    Text(link.automatic ? (link.expandedRates ? "2–12 Mbps · 最高 60 fps" : "2–10 Mbps · 最高 45 fps") : "固定上限").foregroundStyle(.secondary)
+                    Text(link.automatic ? (link.expandedRates ? "自动协商 · 最高 60 fps" : "2–10 Mbps · 最高 45 fps") : "固定上限").foregroundStyle(.secondary)
                 }
             }
             HStack {
@@ -99,7 +100,29 @@ private struct StreamChooser: View {
                 Stepper("发送上限  \(stream.mbps) Mbps", value: Binding(get: { stream.mbps },
                     set: { apply(MacStream($0,stream.fps,stream.width)!) }), in: 1...maxRate)
             }
-            Text(autoLimit ? "选择预设或调整上限，网络拥塞时自动降档，恢复后不超过所选上限。" :
+            if link.wideRate {
+                HStack {
+                    Text("高带宽").foregroundStyle(.secondary)
+                    ForEach([15,20,25,30],id: \.self) { rate in
+                        Button("\(rate) Mbps") { apply(MacStream(rate,stream.fps,stream.width)!) }
+                            .buttonStyle(.plain).font(.caption).foregroundStyle(stream.mbps == rate ? accent : .primary)
+                            .padding(.horizontal,6).padding(.vertical,5).background(Color.white.opacity(0.08),in:RoundedRectangle(cornerRadius:6))
+                    }
+                }
+            }
+            if details {
+                Divider()
+                Picker("显示",selection:$link.displayMode) {
+                    ForEach(ViewerLink.DisplayMode.allCases,id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+                }.pickerStyle(.segmented)
+                if link.displayMode == .pixel {
+                    Text("按住 ⌥⌘ 拖动可在本地平移画面。").font(.caption)
+                } else if link.displayMode == .smart {
+                    Text(autoLimit ? "按窗口实际像素匹配，当前长边上限 \(link.effectiveCeiling.width) px。" : "智能匹配在新版主机的自动档生效。固定档保持所选分辨率。").font(.caption)
+                }
+                Text(link.diagnostics).monospacedDigit().font(.caption).foregroundStyle(.secondary)
+            }
+            Text(autoLimit ? "自动调节不超过所选上限。高带宽档会增加流量。" :
                  (link.automatic ? "根据网络状况降档或恢复。选择任一档位可手动调节。" : "网络封装和重传会增加实际流量。"))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -374,8 +397,8 @@ private struct ViewerSession: View {
                     Text("固定").tag(false)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 110).disabled(!link.modern)
                 Button("\(link.applied?.mbps ?? 10) Mbps · \(link.applied?.fps ?? 45) fps ▾") { adjusting.toggle() }
-                    .help("发送和帧率上限。左侧显示实际接收值。")
-                    .popover(isPresented: $adjusting) { StreamChooser(link: link).padding(18).frame(width: 418).preferredColorScheme(.dark) }
+                    .help("发送和帧率上限。左侧区分显示和解码帧率。点击查看详细耗时。")
+                    .popover(isPresented: $adjusting) { StreamChooser(link: link, details: true).padding(18).frame(width: 418).preferredColorScheme(.dark) }
                 Button("断开") { link.close() }
             }.padding(.horizontal,14).frame(height: 42)
         }.background(Color(red: 0.035,green: 0.082,blue: 0.098)).preferredColorScheme(.dark)

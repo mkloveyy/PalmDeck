@@ -30,7 +30,7 @@ struct MacStream: Equatable {
     let width: Int
 
     init?(_ mbps: Int, _ fps: Int, _ width: Int) {
-        guard (1...15).contains(mbps), [15,20,24,30,45,60].contains(fps),
+        guard (1...30).contains(mbps), [15,20,24,30,45,60].contains(fps),
               Self.widths.contains(width) else { return nil }
         self.mbps = mbps
         self.fps = fps
@@ -38,9 +38,14 @@ struct MacStream: Equatable {
     }
     static let widths = [1280,1600,1920,2560,3024,3456]
     static let standard = MacStream(12,60,2560)!
+    static let clarity = MacStream(15,60,3456)!
     static let native = MacStream(15,30,3456)!
     func capped(at limit: MacStream) -> MacStream {
         MacStream(min(mbps,limit.mbps), min(fps,limit.fps), min(width,limit.width))!
+    }
+    func compatible(clarity: Bool, wide: Bool, expanded: Bool) -> MacStream {
+        if clarity { return wide ? self : capped(at: .clarity) }
+        return expanded ? capped(at: .standard) : legacy
     }
     var legacy: MacStream { capped(at: MacStream(10,45,2560)!) }
     static func validSize(_ w: Int, _ h: Int, limit: Int) -> Bool {
@@ -251,6 +256,17 @@ final class VideoEncoder {
 }
 
 // 控制端只在解码后回 ACK。扣除单帧按上限发完所需的时间，另看发送器中仍然积压的字节。
+// 忽略单次翻页和轻点，持续更新后才切换滚动档。
+struct MotionBurst {
+    private var previous = -Double.infinity
+    private var count = 0
+    mutating func record(_ now: Double) -> Bool {
+        count = now - previous < 0.14 ? min(8,count + 1) : 1
+        previous = now
+        return count == 8
+    }
+}
+
 struct MacAdaptation {
     private let steps: [MacStream]
     private var state: VideoAdaptation
@@ -259,7 +275,22 @@ struct MacAdaptation {
     private var encodeSum = 0.0
     private var count = 0
     private var adjusted = -Double.infinity
-    var current: MacStream { steps[state.level].capped(at: compute[index]) }
+    private var moving = false
+    var current: MacStream { target(index) }
+    private func target(_ index: Int) -> MacStream {
+        let limit = steps[state.level].capped(at: compute[index])
+        guard moving, limit.width > 3024, limit.fps >= 45 else { return limit }
+        return MacStream(limit.mbps, limit.fps, 3024)!
+    }
+
+    mutating func motion(_ active: Bool) -> MacStream? {
+        let previous = current
+        moving = active
+        guard current != previous else { return nil }
+        count = 0
+        encodeSum = 0
+        return current
+    }
 
     // 两帧并行，不能用单帧延迟直接推断吞吐量。只在持续超出两个帧周期后降档。
     mutating func recordEncode(_ seconds: Double) {
@@ -276,10 +307,10 @@ struct MacAdaptation {
         guard now - adjusted >= 3 else { return }
         if mean * Double(current.fps) > 2.05,
            let lower = compute.indices.first(where: {
-               $0 > index && steps[state.level].capped(at: compute[$0]) != current
+               $0 > index && target($0) != current
            }) {
             index = lower
-        } else if index > 0, now - adjusted >= 15, current == compute[index],
+        } else if index > 0, now - adjusted >= 15, steps[state.level].capped(at: compute[index]) == compute[index],
                   mean * Double(compute[index-1].fps) < 1.55 {
             index -= 1
         } else { return }
@@ -289,8 +320,12 @@ struct MacAdaptation {
     init(ceiling: MacStream = .standard) {
         // 高分屏先降低帧率。裁剪到用户上限后合并重复档位，避免无效重配。
         let high = ceiling.width > 2560 ? MacStream(12,45,ceiling.width)! : .standard
-        let ladder = [MacStream(2,15,1920)!, MacStream(4,30,2560)!, MacStream(7,45,2560)!,
-                      MacStream(10,45,2560)!, high, ceiling]
+        var ladder = [MacStream(2,15,1920)!, MacStream(4,30,2560)!, MacStream(7,45,2560)!,
+                      MacStream(10,45,2560)!, high]
+        for rate in [15,20,25] where ceiling.mbps > rate {
+            ladder.append(MacStream(rate,ceiling.fps,ceiling.width)!)
+        }
+        ladder.append(ceiling)
         var levels: [MacStream] = []
         for level in ladder {
             let step = level.capped(at: ceiling)
@@ -406,7 +441,8 @@ final class MacPipeline {
                 self?.encoder?.flush()
             }
             flushWork = task
-            queue.asyncAfter(deadline: .now() + 0.10, execute: task)
+            let delay = max(0.05, min(0.10, 3 / Double(profile.fps)))
+            queue.asyncAfter(deadline: .now() + delay, execute: task)
         }
     }
 }

@@ -10,6 +10,14 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let frameLock = NSLock()
     private var pending: CVPixelBuffer?
+    private var pendingTime = 0.0
+    private var pendingMotion = false
+    var canPrepareFrame: (() -> Bool)?
+    var onCapture: ((Double,Double,Bool) -> Void)?
+    private var detailPixels: CVPixelBuffer?
+    private var detailWork: DispatchWorkItem?
+    private var burst = 0
+    private var previousCapture = 0.0
     private var inFlight = 0
     private var unsent: [VideoEncoder.Packet] = []
     private var onH264: ((Data, Int, Int, Bool) -> Bool)?
@@ -467,12 +475,22 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
               let rawStatus = info.first?[.status] as? Int,
               rawStatus == SCFrameStatus.complete.rawValue || rawStatus == SCFrameStatus.started.rawValue,
               let pixels = sample.imageBuffer else { return }
-        submit(pixels, from: stream)
+        let dirty = info.first?[.dirtyRects] as? [CGRect] ?? []
+        let area = CGFloat(CVPixelBufferGetWidth(pixels) * CVPixelBufferGetHeight(pixels))
+        let changes = dirty.reduce(CGFloat(0)) { $0 + $1.width * $1.height }
+        let stamp = sample.presentationTimeStamp.seconds
+        let age = CMClockGetTime(CMClockGetHostTimeClock()).seconds - stamp
+        submit(pixels, from: stream, captureTime: (0...2).contains(age) ? age : 0, moving: changes > area * 0.18)
     }
 
     private func replaceEncoding(_ next: Encoding?) {
         jpegDetail?.cancel()
         jpegDetail = nil
+        detailWork?.cancel()
+        detailWork = nil
+        detailPixels = nil
+        burst = 0
+        previousCapture = 0
         resumeEncoding?.cancel()
         resumeEncoding = nil
         if encoding?.stream !== next?.stream || encoding?.profile.h264 != next?.profile.h264 {
@@ -487,13 +505,15 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     // 未编码的画面可被覆盖。已经生成的预测帧必须按序发出，否则后续帧无法解码。
-    private func submit(_ pixels: CVPixelBuffer, from stream: SCStream) {
+    private func submit(_ pixels: CVPixelBuffer, from stream: SCStream, captureTime: Double = 0, moving: Bool = false) {
         let shouldNotify = frameLock.withLock {
             guard let current = encoding, current.stream === stream,
                   CVPixelBufferGetWidth(pixels) == current.config.width,
                   CVPixelBufferGetHeight(pixels) == current.config.height else { return false }
             let empty = pending == nil
             pending = pixels
+            pendingTime = ProcessInfo.processInfo.systemUptime - captureTime
+            pendingMotion = moving
             return empty
         }
         if shouldNotify { DispatchQueue.main.async { [weak self] in self?.drain() } }
@@ -519,7 +539,9 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         let h264 = current.profile.h264 && onH264 != nil && encoderRetry == nil
         let pipeline = current.profile.macVideo && h264
-        guard inFlight < (pipeline ? 2 : 1), resumeEncoding == nil,
+        // 拥塞时把待处理位置留给最新采集帧，避免先编码再排队。确认回调会再次 drain。
+        guard !pipeline || canPrepareFrame?() != false,
+              inFlight < (pipeline ? 2 : 1), resumeEncoding == nil,
               frameLock.withLock({ pending != nil }) else { return }
         jpegDetail?.cancel()
         jpegDetail = nil
@@ -528,7 +550,38 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
             resume(after: delay, current: current)
             return
         }
-        guard let pixels = frameLock.withLock({ defer { pending = nil }; return pending }) else { return }
+        let (buffer, stamp, moving) = frameLock.withLock {
+            defer { pending = nil }
+            return (pending, pendingTime, pendingMotion)
+        }
+        guard let pixels = buffer else { return }
+        if pipeline && stamp > 0 {
+            let now = ProcessInfo.processInfo.systemUptime
+            onCapture?(now - stamp,now,moving)
+            burst = now - previousCapture < 0.10 ? min(8,burst + 1) : 1
+            previousCapture = now
+            detailWork?.cancel()
+            detailPixels = nil
+            // 滚动停止后补一次预测帧。新画面、切源或队列未清空时跳过，不强制大关键帧。
+            if burst == 8 {
+                detailPixels = pixels
+                let work = DispatchWorkItem { [weak self, weak current] in
+                    guard let self, let current, self.encoding === current, self.previousCapture == now else { return }
+                    defer { self.detailPixels = nil }
+                    guard let pixels = self.detailPixels, self.choosing == nil,
+                          self.inFlight == 0, self.unsent.isEmpty else { return }
+                    let repeatLast = self.frameLock.withLock {
+                        guard self.pending == nil else { return false }
+                        self.pending = pixels
+                        self.pendingTime = 0
+                        return true
+                    }
+                    if repeatLast { self.drain() }
+                }
+                detailWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+            }
+        }
         inFlight += 1
         current.submitted &+= 1
         let ticket = current.submitted
@@ -551,6 +604,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                             let retry = ticket == current.submitted && self.frameLock.withLock {
                                 guard self.pending == nil else { return false }
                                 self.pending = pixels
+                                self.pendingTime = 0
                                 return true
                             }
                             if retry {
