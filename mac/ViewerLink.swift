@@ -42,7 +42,7 @@ final class ViewerLink: ObservableObject {
     @Published private(set) var supportsAppSwitch = false
     private(set) var supportsPointerModifiers = false
     var canSwitchApps: Bool { ready && source.kind != 2 && supportsAppSwitch && pendingSource == nil }
-    @Published var remoteInput = false
+    @Published var remoteInput = true
     @Published private(set) var modern = false
     @Published private(set) var automatic = true
     @Published private(set) var sound = false
@@ -53,11 +53,13 @@ final class ViewerLink: ObservableObject {
     @Published private(set) var retrying = false
     let exchange = MacExchange(host: false)
     @Published private(set) var syncClipboard = false
+    @Published var pauseClipboard = false
     private let defaults: UserDefaults
     private var preferenceKey: String?
 
     func chooseClipboard(_ on: Bool) {
         guard let preferenceKey, !on || permissions & 8 != 0 else { return }
+        pauseClipboard = false
         syncClipboard = on
         defaults.set(on, forKey: preferenceKey + ".clipboard")
         exchange.setSync(on)
@@ -72,11 +74,12 @@ final class ViewerLink: ObservableObject {
     }
     private func restorePreferences() {
         guard let preferenceKey else { return }
-        remoteInput = defaults.bool(forKey: preferenceKey + ".remoteInput")
+        remoteInput = defaults.object(forKey: preferenceKey + ".remoteInput") as? Bool ?? true
         if supportsAppSwitch && source.kind != 2 {
             keyboardMode = KeyboardMode(rawValue: defaults.string(forKey: preferenceKey + ".keyboard") ?? "") ?? .local
         }
-        syncClipboard = defaults.bool(forKey: preferenceKey + ".clipboard")
+        // 未选择过才使用默认值。临时暂停持续到主动断开，网络重试不能解除。
+        syncClipboard = !pauseClipboard && (defaults.object(forKey: preferenceKey + ".clipboard") as? Bool ?? true)
     }
     private var player: ViewerSound?
     private var requestedSound = false
@@ -237,7 +240,7 @@ final class ViewerLink: ObservableObject {
         exchange.disconnect()
         preferenceKey = nil
         syncClipboard = false
-        remoteInput = false
+        remoteInput = true
         keyboardEngaged = false
         requestedSound = false
         player = nil
@@ -275,6 +278,7 @@ final class ViewerLink: ObservableObject {
         retrying = false
         attempts = 0
         address = nil
+        pauseClipboard = false
         fixed = nil
         source = .main
         busy = false

@@ -1,6 +1,6 @@
 # PalmDeck
 
-[简体中文](README.md) · [Release v0.7.3](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.3) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.3/PalmDeck-0.7.3-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.3/PalmDeck-0.5.8.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.3/SHA256SUMS)
+[简体中文](README.md) · [Release v0.7.4](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.4) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.4/PalmDeck-0.7.4-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.4/PalmDeck-0.5.8.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.4/SHA256SUMS)
 
 Control your Mac over Tailscale from another Mac, an Android phone, or both at once. In landscape, the whole screen works as a trackpad. In portrait, you can see the desktop above your fingers. Sitting in front of your Mac? Tap the mode button to turn off the video and use just the trackpad.
 
@@ -10,7 +10,7 @@ Control your Mac over Tailscale from another Mac, an Android phone, or both at o
 
 ## Connect from another Mac
 
-Use the same universal 0.7.3 ZIP on both Macs running macOS 14 or later. Unzip it and move `PalmDeck.app` to `~/Applications`. This build is locally signed and has not been notarized by Apple. Check the applicable policy on managed devices.
+Use the same universal 0.7.4 ZIP on both Macs running macOS 14 or later. Unzip it and move `PalmDeck.app` to `~/Applications`. This build is locally signed and has not been notarized by Apple. Check the applicable policy on managed devices.
 
 1. On the host, choose **共享此 Mac**. Enter the viewer’s Tailscale IPv4 address under **另一台 Mac · 可选**. Keep your phone address or leave it blank. Leave input-only mode off. Grant Screen Recording and Accessibility on the host, then click **开启连接**.
 2. On the viewer, choose **连接另一台 Mac**. Check the local and host Tailscale addresses. Enter the host’s current eight-digit code. Select **记住此 Mac** only on a trusted device and click **连接主机**. A remembered viewer can reconnect with an empty code field. Basic viewing and control require no screen capture or Accessibility permission on the viewer.
@@ -18,24 +18,24 @@ Use the same universal 0.7.3 ZIP on both Macs running macOS 14 or later. Unzip i
 
 The two clients share the pointer and keyboard focus. While one drags, the other’s input is paused. The limit applies to the Mac session only. Phone traffic, network overhead and retransmissions are separate.
 
-### Mac 0.7.3 session controls
+### Mac 0.7.4 session controls
 
-Update both Macs to 0.7.3 for modified clicks and automatic clipboard sync. Hosts running 0.7.0 or 0.7.1 still start at 10 Mbps and 45 fps. Keep the app data, Keychain entries and Tailscale addresses. Leave the code blank for a remembered Mac. Android 0.5.8 stays compatible. Connections involving a 0.6.0 Mac retain basic 0.6.0 controls.
+Modified clicks and clipboard sync require 0.7.3 or later on both Macs. Only the viewer needs 0.7.4 for the new defaults. Hosts running 0.7.0 or 0.7.1 still start at 10 Mbps and 45 fps. Keep the app data, Keychain entries and Tailscale addresses. Leave the code blank for a remembered Mac. Android 0.5.8 stays compatible. Connections involving a 0.6.0 Mac retain basic 0.6.0 controls.
 
 - Click the PalmDeck Dock icon or choose **返回远程桌面** in the menu bar to bring back the connected window, even when minimized. Command-click links, Shift-click to select a range or Option-drag without full keyboard mode. The remote app determines the result.
-- Pick a display or window. Choose **本机输入法** to compose on the viewer or **远程输入法** to send keystrokes to the host. Click the remote text field, then use **快捷键 → ⌃ 空格** to switch the host input source if needed.
+- Pick a display or window. Viewer 0.7.4 defaults to **远程输入法** to send keystrokes to the host. Choose **本机输入法** to compose on the viewer. Saved choices take precedence. Click the remote text field, then use **快捷键 → ⌃ 空格** to switch the host input source if needed.
 - Switch between automatic and fixed limits in the session bar. On host 0.7.2 or later, automatic starts at 12 Mbps and 60 fps. Congestion lowers these limits in steps. They recover gradually as the connection stabilizes. Manual settings cover 1–12 Mbps and up to 60 fps. Actual rates appear on the left.
 - With the desktop focused, hold Option and press Tab to cycle remote apps. Add Shift to go back, release to confirm or press Esc to cancel. In single-window mode use the source list. Commands under **立即发送到远程 Mac** run once per click.
 - Choose **快捷键 → 仅接管 ⌘Tab** for Command-Tab alone or **全键盘接管** for more shortcuts. Both are off by default and require Accessibility on the viewer. In full mode, click the remote desktop and look for **接管中**. Moving the pointer out of the canvas or losing focus pauses routing. Click the desktop to resume. Code-free sessions remember the input method and shortcut mode. Click the picture to engage again after reconnecting. Changing sources exits full keyboard mode.
 - Full mode routes Command-Tab, Command-Space, Control-Space, Control-arrows, Command-grave, Control-Command-F and Command-M/H/W/Q. **Command-W closes the remote window and Command-Q quits the remote app.** Input method selection remains separate. Screen lock, screenshots and Force Quit are outside the shortcut list.
 - Paired sessions retry up to eight times. If the original window is missing, select another source.
 - On the host, open **Mac 权限与文件** after starting sharing. Grant clipboard, files and system audio separately. They start off and require key-based reconnection. Clipboard permissions are saved per paired Mac. File and audio permissions reset when sharing stops. The speaker button plays system-wide sound, including other apps and notifications even in window mode.
-- **Automatic clipboard sync** requires **允许自动双向同步剪贴板** on the host and **传输 → 自动双向同步剪贴板** on the viewer. While **同步中** is visible, newly copied text and images up to 8 MiB replace the other clipboard, even in the background. Existing items, files and items marked as concealed or transient are skipped. **Passwords in plain text may still sync.** Either side can disable sync. It pauses on disconnect and resumes for the same authorized pair. Revoking pairing clears the host permission.
+- **Automatic clipboard sync** requires **允许自动双向同步剪贴板** on the host. Viewer 0.7.4 enables sync on code-free connections unless you turned it off under **传输 → 自动双向同步剪贴板**. Viewer 0.7.3 requires manual opt-in. Select **本次暂停剪贴板同步** before connecting to pause sync for this session, including automatic retries. While **同步中** is visible, newly copied text and images up to 8 MiB replace the other clipboard, even in the background. Existing items, files and items marked as concealed or transient are skipped. **Passwords in plain text may still sync.** Either side can disable sync. It pauses on disconnect and resumes for the same authorized pair. Revoking pairing clears the host permission.
 - Use **传输** to send or fetch text or images up to 8 MiB, replacing the receiving clipboard. ⌘C and ⌘V stay within the remote desktop. Drop one regular file up to 512 MiB on the sending PalmDeck window or use the file picker. The recipient has 60 seconds to choose a new destination. Interrupted transfers must be restarted.
 
 ## Android features
 
-**Use Mac 0.7.3 with Android 0.5.8.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
+**Use Mac 0.7.4 with Android 0.5.8.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
 
 You can still connect to a 0.4.x device using JPEG. Keep your existing signing keys, addresses and app data to preserve pairings.
 
@@ -124,7 +124,7 @@ Tap **•••** on the phone while viewing the Mac.
 
 **Is zooming the same as sharing one window?** **放大窗口** magnifies part of the current picture on your phone. To capture a single window, use **窗口与显示器**. If another window blocks clicks, bring the target window to the front on your Mac.
 
-**What has been tested?** Android 0.5.8 passed 60 Android 15 Robolectric tests. Mac 0.7.3 passed loopback tests with simulated simultaneous clients and synthetic H.264 frames on Apple silicon. A physical two-Mac and phone session and Intel hardware remain untested.
+**What has been tested?** Android 0.5.8 passed 60 Android 15 Robolectric tests. Mac 0.7.4 passed loopback tests with simulated simultaneous clients and synthetic H.264 frames on Apple silicon. A physical two-Mac and phone session and Intel hardware remain untested.
 
 [Report an installation, keyboard or connection issue](https://github.com/mkloveyy/PalmDeck/issues/new/choose). Leave out IP addresses, pairing codes, keys and private screen content. [Report security vulnerabilities privately](https://github.com/mkloveyy/PalmDeck/security/advisories/new).
 
@@ -154,7 +154,7 @@ On a Mac, install Xcode Command Line Tools, JDK 21 and Gradle (tested with 9.2.1
 ./build.sh --init-key  # First build only. Use ./build.sh for subsequent builds.
 ./build-mac.sh         # Build and sign the universal Mac app.
 ./tests/run.sh         # Download test dependencies on the first run.
-./package.sh           # Write both packages and SHA256SUMS to build/release/0.7.3/.
+./package.sh           # Write both packages and SHA256SUMS to build/release/0.7.4/.
 ```
 
 Back up `.tools/signing/` privately. Android requires [the same signing key](https://developer.android.com/studio/publish/app-signing) for in-place updates. An APK signed with your own key cannot replace the release APK.

@@ -53,6 +53,7 @@ import VideoToolbox
         precondition(!host.macTrusted && host.trusted)
         connect(code)
         wait("注册并收到首帧") { link.paired && link.live && link.lastImage != nil }
+        precondition(link.remoteInput, "首次连接默认使用远程输入法")
         let highRate = MacStream(12,60,2560)!
         precondition(link.modern && link.automatic && link.applied == highRate && link.permissions == 0)
         link.changeMode(automatic: false)
@@ -155,6 +156,28 @@ import VideoToolbox
             ["modified \(b) \(f)", "modified \(b) \(f)", "modified 0 \(f)"]
         }
         wait("组合点击、拖动与释放") { events.dropFirst(start).filter { $0.hasPrefix("modified ") } == clicks }
+        // 浏览器可能以松开鼠标时的修饰键判定点击。提前松 ⌘ 也要保留组合点击。
+        func commandClick(drag: Bool) {
+            let p = canvas.convert(NSPoint(x:canvas.bounds.midX,y:canvas.bounds.midY),to:nil)
+            func mouse(_ type: NSEvent.EventType, _ offset: CGFloat, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+                NSEvent.mouseEvent(with:type,location:NSPoint(x:p.x+offset,y:p.y),modifierFlags:flags,timestamp:0,
+                    windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            }
+            canvas.mouseDown(with:mouse(.leftMouseDown,0,.command))
+            if drag { canvas.mouseDragged(with:mouse(.leftMouseDragged,30,[])) }
+            canvas.mouseUp(with:mouse(.leftMouseUp,0,[]))
+        }
+        start = events.count
+        commandClick(drag:false)
+        clickCanvas()
+        commandClick(drag:true)
+        link.input([13,37,1])
+        wait("先松 ⌘ 保留短点击，下一次普通点击和拖动不继承") {
+            events.dropFirst(start).filter { $0.hasPrefix("modified ") } == ["modified 1 1","modified 0 1","modified 1 1"]
+                && keyboardEvents() == ["shortcut 37 1"]
+        }
+        print("PASS 先松 ⌘ 的组合点击、普通点击和拖动隔离")
+        start = events.count
         // 地址栏、新标签、恢复标签、刷新、查找、前进后退、缩放及编辑。
         let keys: [UInt16] = [37,17,15,3,33,30,24,27,29,0,7,8,9,6]
         for code in keys { precondition(view.performKeyEquivalent(with:keyEvent(code,.command))) }
@@ -169,8 +192,7 @@ import VideoToolbox
         canvas.flagsChanged(with: keyEvent(58,[],.flagsChanged))
         wait("切换并确认") { keyboardEvents() == ["switch 1","switch 9","switch 0"] }
         start = events.count
-        link.remoteInput = true
-        wait("切换到远程输入法") { canvas.remoteInput }
+        precondition(canvas.remoteInput, "画面默认走远程输入法")
         link.keyboardMode = .commandTab
         link.remoteInput = false
         wait("切回本机输入法") { !canvas.remoteInput }
@@ -259,12 +281,28 @@ import VideoToolbox
         wait("释放") { !host.macConnected }
         precondition(link.keyboardMode == .local)
         precondition(host.phoneConnected)
+        link.pauseClipboard = true
+        connect("")
+        wait("本次暂停") { link.ready && link.permissions == 15 }
+        precondition(!link.syncClipboard && !link.exchange.syncing && !host.macExchange.syncing)
+        host.stop()
+        wait("暂停期间断网") { link.retrying && !link.ready }
+        host.start()
+        wait("自动重试保持暂停") { link.ready && !link.retrying && link.permissions == 9 }
+        precondition(link.pauseClipboard && !link.exchange.syncing && !host.macExchange.syncing)
+        host.macAccess = 15
+        link.close()
+        wait("主动断开后解除临时暂停") { !link.pauseClipboard && !host.macConnected }
         connect("")
         wait("免码") { link.live && link.paired && link.lastImage != nil }
         wait("远程权限") { link.permissions == 15 }
-        precondition(!link.exchange.syncing && !host.macExchange.syncing)
-        link.chooseClipboard(true)
-        link.chooseInput(true)
+        precondition(link.remoteInput && link.syncClipboard, "已授权免码连接默认使用远程输入法并同步")
+        wait("无需二次勾选") { host.macExchange.syncing && link.exchange.syncing }
+        host.macAccess = 0
+        wait("撤销主机许可") { !host.macExchange.syncing && !link.exchange.syncing && link.permissions == 0 }
+        host.macAccess = 8
+        wait("只授予自动同步") { link.permissions == 8 && host.macExchange.syncing && link.exchange.syncing }
+        print("PASS 默认远程输入法、免码默认同步、撤权即停、仅自动同步许可")
         link.chooseKeyboard(.full)
         wait("双方开启") { host.macExchange.syncing && link.exchange.syncing }
         a.clearContents()
@@ -299,6 +337,8 @@ import VideoToolbox
         wait("双端停用") { !host.macExchange.syncing && !link.exchange.syncing }
         print("PASS 免码恢复剪贴板、输入法和键盘模式，重连不接管按键，不外发断开期间内容")
         precondition(link.automatic && link.applied == highRate)
+        host.macAccess = 15
+        wait("手动传输许可独立于自动同步") { link.permissions == 15 && !link.exchange.syncing }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
