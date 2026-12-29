@@ -30,13 +30,22 @@ struct MacStream: Equatable {
     let width: Int
 
     init?(_ mbps: Int, _ fps: Int, _ width: Int) {
-        guard (1...12).contains(mbps), [15,20,24,30,45,60].contains(fps),
-              [1280,1600,1920,2560].contains(width) else { return nil }
+        guard (1...15).contains(mbps), [15,20,24,30,45,60].contains(fps),
+              Self.widths.contains(width) else { return nil }
         self.mbps = mbps
         self.fps = fps
         self.width = width
     }
-    var legacy: MacStream { MacStream(min(10,mbps),min(45,fps),width)! }
+    static let widths = [1280,1600,1920,2560,3024,3456]
+    static let standard = MacStream(12,60,2560)!
+    static let native = MacStream(15,30,3456)!
+    func capped(at limit: MacStream) -> MacStream {
+        MacStream(min(mbps,limit.mbps), min(fps,limit.fps), min(width,limit.width))!
+    }
+    var legacy: MacStream { capped(at: MacStream(10,45,2560)!) }
+    static func validSize(_ w: Int, _ h: Int, limit: Int) -> Bool {
+        (1...2560).contains(min(w,h)) && max(w,h) <= min(3456,limit)
+    }
     static let office = MacStream(7,30,2560)!
     var packet: [UInt8] { [21, UInt8(mbps), UInt8(fps), UInt8(width >> 8), UInt8(width & 255)] }
 }
@@ -103,7 +112,7 @@ final class VideoEncoder {
     private var first = true
 
     init?(width: Int, height: Int, profile: VideoProfile, lowDelay: Bool = true) {
-        guard profile.h264, (2...2560).contains(width), (2...2560).contains(height),
+        guard profile.h264, MacStream.validSize(width, height, limit: Int(profile.longest)),
               width.isMultiple(of: 2), height.isMultiple(of: 2) else { return nil }
         var encoder: VTCompressionSession?
         var spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
@@ -210,16 +219,30 @@ final class VideoEncoder {
 
 // 控制端只在解码后回 ACK。扣除单帧按上限发完所需的时间，另看发送器中仍然积压的字节。
 struct MacAdaptation {
-    private static let steps = [MacStream(2,15,1920)!, MacStream(4,30,2560)!, MacStream(7,45,2560)!, MacStream(10,45,2560)!, MacStream(12,60,2560)!]
-    private var state = VideoAdaptation(level: steps.count - 1)
-    var current: MacStream { Self.steps[state.level] }
+    private let steps: [MacStream]
+    private var state: VideoAdaptation
+    var current: MacStream { steps[state.level] }
+
+    init(ceiling: MacStream = .standard) {
+        // 高分屏先降低帧率。裁剪到用户上限后合并重复档位，避免无效重配。
+        let high = ceiling.width > 2560 ? MacStream(12,45,ceiling.width)! : .standard
+        let ladder = [MacStream(2,15,1920)!, MacStream(4,30,2560)!, MacStream(7,45,2560)!,
+                      MacStream(10,45,2560)!, high, ceiling]
+        var levels: [MacStream] = []
+        for level in ladder {
+            let step = level.capped(at: ceiling)
+            if levels.last != step { levels.append(step) }
+        }
+        steps = levels
+        state = VideoAdaptation(level: levels.count - 1)
+    }
 
     mutating func sample(elapsed: Double, bytes: Int, queued: Int,
                          now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> MacStream? {
         let perSecond = Double(current.mbps * 125000)
         let delay = max(0.001, elapsed - Double(bytes) / perSecond, Double(queued) / perSecond)
         // Mac 从最高档起步，降档后按相同的延迟和冷却条件逐级恢复。
-        guard state.acknowledge(delay, ceiling: Self.steps.count - 1, now: now) else { return nil }
+        guard state.acknowledge(delay, ceiling: steps.count - 1, now: now) else { return nil }
         return current
     }
 }

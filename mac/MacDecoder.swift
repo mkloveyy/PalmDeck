@@ -12,13 +12,13 @@ final class MacDecoder {
 
     deinit { if let session { VTDecompressionSessionInvalidate(session) } }
 
-    static func jpeg(_ data: Data) -> CGImage? {
+    static func jpeg(_ data: Data, limit: Int = 2560) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetType(source) as String? == "public.jpeg",
               let meta = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String:Any],
               let w = meta[kCGImagePropertyPixelWidth as String] as? Int,
               let h = meta[kCGImagePropertyPixelHeight as String] as? Int,
-              (1...2560).contains(w), (1...2560).contains(h) else { return nil }
+              MacStream.validSize(w, h, limit: limit) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
@@ -52,8 +52,8 @@ final class MacDecoder {
 
     private final class Frame { var buffer: CVPixelBuffer? }
 
-    func decode(_ data: Data, width: Int, height: Int) -> CGImage? {
-        guard (2...2560).contains(width), (2...2560).contains(height),
+    func decode(_ data: Data, width: Int, height: Int, limit: Int = 2560) -> CGImage? {
+        guard min(width,height) >= 2, MacStream.validSize(width, height, limit: limit),
               data.count <= 6 * 1024 * 1024 else { return nil }
         let prefix = Data([0,0,0,1])
         var sps: Data?, pps: Data?, packet = Data()

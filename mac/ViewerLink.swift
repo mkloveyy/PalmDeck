@@ -91,6 +91,8 @@ final class ViewerLink: ObservableObject {
     private var attempts = 0
     @Published private(set) var quality = MacStream.office
     private var fixed: MacStream?
+    @Published private(set) var supportsClarity = false
+    @Published private(set) var ceiling = MacStream.standard
     var expandedRates: Bool { !live || supportsAppSwitch }
     func keyboardUnavailable() {
         keyboardMode = .local
@@ -250,6 +252,7 @@ final class ViewerLink: ObservableObject {
         keyboardMode = .local
         supportsAppSwitch = false
         supportsPointerModifiers = false
+        supportsClarity = false
         ready = false
         applied = nil
         lastImage = nil
@@ -280,6 +283,8 @@ final class ViewerLink: ObservableObject {
         address = nil
         pauseClipboard = false
         fixed = nil
+        ceiling = .standard
+        quality = quality.capped(at: .standard)
         source = .main
         busy = false
         live = false
@@ -288,13 +293,30 @@ final class ViewerLink: ObservableObject {
         message = reason
     }
 
+    private func compatible(_ config: MacStream) -> MacStream {
+        if supportsClarity { return config }
+        return expandedRates ? config.capped(at: .standard) : config.legacy
+    }
+
+    private func sendQuality() {
+        if automatic && modern {
+            send(supportsClarity ? [24] + ceiling.packet.dropFirst() : [22,1])
+        } else { send(quality.packet) }
+    }
+
+    func setCeiling(_ config: MacStream) {
+        guard supportsClarity, automatic else { return }
+        ceiling = config
+        if applied != nil { sendQuality() }
+    }
+
     func setQuality(_ config: MacStream?) {
         automatic = config == nil
         if let config {
-            quality = expandedRates ? config : config.legacy
+            quality = compatible(config)
             fixed = quality
         }
-        if applied != nil { send(automatic && modern ? [22,1] : quality.packet) }
+        if applied != nil { sendQuality() }
     }
 
     func input(_ bytes: [UInt8]) {
@@ -455,14 +477,15 @@ final class ViewerLink: ObservableObject {
                 read(1) { [self] data in
                     supportsAppSwitch = (data.first ?? 0) & 0x80 != 0
                     supportsPointerModifiers = (data.first ?? 0) & 0x40 != 0
+                    supportsClarity = (data.first ?? 0) & 0x20 != 0
                     permissions = (data.first ?? 0) & (preferenceKey == nil ? 7 : 15)
                     exchange.permissions = permissions
                     if !modern {
                         modern = true
                         exchange.output = { [weak self] in self?.send(Array($0)) }
                         restorePreferences()
-                        if !supportsAppSwitch { quality = quality.legacy }
-                        send(automatic ? [22,1] : quality.packet)
+                        quality = supportsAppSwitch ? compatible(quality) : quality.legacy
+                        sendQuality()
                     }
                     exchange.setSync(syncClipboard)
                     next()
@@ -510,8 +533,9 @@ final class ViewerLink: ObservableObject {
 
     private func decode(_ data: Data, _ avc: Bool, _ w: Int, _ h: Int) {
         let decoder = self.decoder
+        let limit = supportsClarity ? 3456 : 2560
         decoding.async { [weak self, weak c = connection] in
-            let image = avc ? decoder.decode(data, width: w, height: h) : MacDecoder.jpeg(data)
+            let image = avc ? decoder.decode(data, width: w, height: h, limit: limit) : MacDecoder.jpeg(data, limit: limit)
             let label = avc ? (decoder.hardware ? "H.264 硬解" : "H.264 软解") : "JPEG"
             DispatchQueue.main.async {
                 guard let self, let c, self.connection === c else { return }

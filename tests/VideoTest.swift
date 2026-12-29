@@ -21,6 +21,29 @@ enum VideoTest {
         let highRate = MacStream(12,60,2560)!
         precondition(highRate.legacy == MacStream(10,45,2560)!)
         precondition(VideoProfile(hd:false,h264:true,mac:highRate).fps == 60)
+        let upper = MacStream(15,60,3456)!
+        precondition(upper.capped(at: .standard) == highRate && upper.legacy == highRate.legacy)
+        precondition(MacStream(15,60,3458) == nil && MacStream(15,45,3024) != nil)
+        precondition(!MacStream.validSize(3456, 2234, limit: 2560))
+        precondition(!MacStream.validSize(3456, 2562, limit: 3456))
+        precondition(MacStream.validSize(2234, 3456, limit: 3456))
+        precondition(VideoProfile(hd:false,h264:true,mac:upper).bitrate == 13_500_000)
+        for cap in [upper, .native, MacStream(6,24,1600)!, MacStream(1,15,1280)!] {
+            var control = MacAdaptation(ceiling:cap)
+            precondition(control.current == cap)
+            for step in 0..<6 {
+                for _ in 0..<5 { _ = control.sample(elapsed:0.4,bytes:100,queued:0,now:Double(step*2)) }
+                precondition(control.current == control.current.capped(at:cap))
+                if cap == upper && step == 0 { precondition(control.current == MacStream(12,45,3456)) }
+            }
+            precondition(control.current == MacStream(2,15,1920)!.capped(at:cap))
+            for step in 1...6 {
+                for _ in 0..<30 { _ = control.sample(elapsed:0.04,bytes:100,queued:0,now:Double(12+step*8)) }
+                precondition(control.current == control.current.capped(at:cap))
+            }
+            precondition(control.current == cap)
+        }
+        print("PASS 原生尺寸、可调上限、低档去重及自动退档恢复")
         var boost = MacAdaptation()
         precondition(boost.current == highRate && mac.current == highRate)
         for t in 1...4 { _ = boost.sample(elapsed:0.30,bytes:12000,queued:360000,now:Double(t)/30) }
@@ -92,7 +115,7 @@ enum VideoTest {
 
         let decoder = MacDecoder()
         precondition(decoder.decode(Data([0,0,0,1,1]), width: 30, height: 30) == nil)
-        precondition(MacStream(13, 30, 1920) == nil && MacStream(1, 61, 2560) == nil)
+        precondition(MacStream(16, 30, 1920) == nil && MacStream(1, 61, 2560) == nil)
         precondition(VideoProfile(hd: false, h264: true, mac: .office).bitrate == 6_300_000)
         let w = 640, h = 360
         guard let encoder = VideoEncoder(width: w, height: h, profile: high)
