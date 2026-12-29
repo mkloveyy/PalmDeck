@@ -368,7 +368,14 @@ struct HostView: View {
             }.pickerStyle(.segmented).labelsHidden()
                 .disabled(host.active || host.pendingWake || viewer.link.busy)
             if viewerMode {
+                HStack {
+                    Text("PalmDeck " + updates.version).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(updates.available == nil ? "检查更新" : "有新版") { showingUpdates = true }
+                        .popover(isPresented:$showingUpdates) { UpdateView(host:host,updates:updates,viewer:viewer) }
+                }
                 ViewerSetup(host: host, controller: viewer, link: viewer.link)
+                    .disabled(updates.installing)
             } else {
                 hostControls
             }
@@ -394,7 +401,7 @@ struct HostView: View {
                 Circle().fill(host.listening ? mint : .secondary).frame(width: 7, height: 7)
                 Text(host.stateLabel).foregroundStyle(.secondary)
                 Button(updates.available == nil ? "更新" : "有新版") { showingUpdates = true }
-                    .popover(isPresented: $showingUpdates) { UpdateView(host: host, updates: updates) }
+                    .popover(isPresented: $showingUpdates) { UpdateView(host: host, updates: updates, viewer: viewer) }
                 Button("出门前检查") { host.refresh(); inspecting = true }
                     .popover(isPresented: $inspecting) { ReadinessView(host: host) }
             }
@@ -574,6 +581,7 @@ private struct StreamCard: View {
 private struct UpdateView: View {
     @ObservedObject var host: Host
     @ObservedObject var updates: MacUpdates
+    @ObservedObject var viewer: ViewerController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -585,12 +593,15 @@ private struct UpdateView: View {
             Toggle("每天自动检查更新", isOn: $updates.automatic)
             Text("检查时会连接 GitHub。只有确认安装后才会下载。").foregroundStyle(.secondary)
             if !updates.status.isEmpty { Text(updates.status) }
-            if updates.available != nil {
-                let sharing = host.active || host.pendingWake
-                Text(sharing ? "请先停止共享或取消唤醒恢复，再安装更新。" : "保留配对。更新重启后，需手动开启连接。")
+            if let release = updates.available {
+                if let url = URL(string:"https://github.com/mkloveyy/PalmDeck/releases/tag/" + release.tag) {
+                    Link("查看 \(release.version) 更新内容",destination:url)
+                }
+                let sharing = host.active || host.pendingWake || viewer.link.busy
+                Text(sharing ? "请先断开远控、停止共享或取消唤醒恢复，再安装更新。" : "保留配对。更新重启后，需手动开启连接。")
                     .foregroundStyle(.secondary)
                 Button("下载并安装，重启 PalmDeck") {
-                    updates.install { host.active || host.pendingWake }
+                    updates.install { host.active || host.pendingWake || viewer.link.busy }
                 }.disabled(sharing || updates.busy)
             }
             Link("在 GitHub 查看发布与手动安装包", destination: MacUpdates.releases)

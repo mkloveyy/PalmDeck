@@ -9,10 +9,10 @@ struct VideoAdaptation {
     private var fast = 0
     private var changedAt: TimeInterval = -.infinity
 
-    mutating func acknowledge(_ elapsed: TimeInterval, ceiling: Int = 3, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    mutating func acknowledge(_ elapsed: TimeInterval, ceiling: Int = 3, congested: Bool = false, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         guard elapsed > 0, elapsed.isFinite, now - changedAt >= 2 else { return false }
-        slow = elapsed >= 0.18 ? slow + 1 : 0
-        fast = elapsed <= 0.08 ? fast + 1 : 0
+        slow = congested || elapsed >= 0.18 ? slow + 1 : 0
+        fast = !congested && elapsed <= 0.08 ? fast + 1 : 0
         // 短暂抖动不换档，持续拥塞仍可快速降档。升档至少间隔八秒。
         if slow >= 5 && level > 0 { level -= 1 }
         else if fast >= 30 && level < ceiling && now - changedAt >= 8 { level += 1 }
@@ -64,10 +64,17 @@ struct VideoProfile: Equatable {
     let jpegQuality: Double
     let macVideo: Bool
 
-    init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil, saver: Bool = false, mac: MacStream? = nil) {
+    init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil, saver: Bool = false, mac: MacStream? = nil, preview: Bool = false) {
         macVideo = mac != nil
         self.hd = hd
         self.h264 = h264
+        if preview {
+            longest = 960
+            fps = 3
+            bitrate = 800_000
+            jpegQuality = 0.52
+            return
+        }
         if let mac {
             longest = CGFloat(mac.width)
             fps = Int32(h264 ? mac.fps : min(12, mac.fps))
@@ -276,6 +283,8 @@ struct MacAdaptation {
     private var count = 0
     private var adjusted = -Double.infinity
     private var moving = false
+    private var floorDelay: Double?
+    private var lastSample = -Double.infinity
     var current: MacStream { target(index) }
     private func target(_ index: Int) -> MacStream {
         let limit = steps[state.level].capped(at: compute[index])
@@ -346,9 +355,18 @@ struct MacAdaptation {
                          now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> MacStream? {
         let perSecond = Double(current.mbps * 125000)
         let delay = max(0.001, elapsed - Double(bytes) / perSecond, Double(queued) / perSecond)
-        // Mac 从最高档起步，降档后按相同的延迟和冷却条件逐级恢复。
+        // 学习近期空队列的往返底线。排队超过 65 ms 或确认持续陡增时提前降档。
+        // 阅读停顿后重新学习，避免换网时沿用旧线路。单次尖峰不改变档位。
+        if now - lastSample > 3 { floorDelay = nil }
+        if queued == 0, bytes < current.mbps * 5000 {
+            let baseline = (floorDelay ?? delay) + max(0, now - lastSample) * 0.002
+            floorDelay = min(delay, baseline)
+        }
+        lastSample = now
+        let congested = Double(queued) / perSecond >= 0.065 ||
+            (delay > 0.09 && delay > (floorDelay ?? delay) + 0.065)
         let before = current
-        if state.acknowledge(delay, ceiling: steps.count - 1, now: now) {
+        if state.acknowledge(delay, ceiling: steps.count - 1, congested: congested, now: now) {
             encodeSum = 0
             count = 0
         } else { adjustEncoder(now: now) }

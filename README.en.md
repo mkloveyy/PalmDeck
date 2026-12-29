@@ -23,13 +23,20 @@ The two clients share the pointer and keyboard focus. While one drags, the other
 Modified clicks and clipboard sync require 0.7.3 or later on both Macs. Only the viewer needs 0.7.4 for the new defaults. Hosts running 0.7.0 or 0.7.1 still start at 10 Mbps and 45 fps. Keep the app data, Keychain entries and Tailscale addresses. Leave the code blank for a remembered Mac. Android 0.5.8 stays compatible. Connections involving a 0.6.0 Mac retain basic 0.6.0 controls.
 
 - Click the PalmDeck Dock icon or choose **返回远程桌面** in the menu bar to bring back the connected window, even when minimized. Command-click links, Shift-click to select a range or Option-drag without full keyboard mode. The remote app determines the result.
+**Mac 1.0.0 source build** (downloads above still point to the published release)
+
+- Click the viewer’s bottom-left statistics to see the last 60 seconds of frame rate, total receive rate and round-trip time. Samples stay in memory. The click ring confirms local input only.
+- Paired hosts remember separate automatic and fixed limits and display mode. After a decoding error, the viewer requests JPEG and retries H.264 after about two seconds. Repeated failures increase the interval up to 60 seconds. Automatic mode reacts to sustained increases in queueing and frame acknowledgement times.
+- With 1.0.0 on both Macs, reconnect without a code and select the main display. Click **独立预览** beside an existing secondary display for one read-only window, up to 960 px on the long edge and 3 fps, sharing the main bandwidth limit. Select the display name to control it. Switching sources or disconnecting closes the preview. Reconnecting does not reopen it.
+- Check for updates and open release notes from the viewer setup screen. Disconnect before installing.
+
 - Pick a display or window. Viewer 0.7.4 defaults to **远程输入法** to send keystrokes to the host. Choose **本机输入法** to compose on the viewer. Saved choices take precedence. Click the remote text field, then use **快捷键 → ⌃ 空格** to switch the host input source if needed.
 - On a connected host running 0.7.6 or later, open **共享此 Mac → 实时统计** for per-device video dimensions, encoding time, video bitrate and rates of encoding, sending and acknowledgement. Unacknowledged frames include those still being sent. Mac connections also show the current and peak application queue size. Acknowledgement time includes queueing, transport and receiver processing. See the viewer’s quality panel for presentation and decode rates. Static desktops can drop to zero fps. Stats refresh every second and stay in memory.
 - Starting with host 0.7.7, Mac sessions can encode two frames concurrently. Encoding times overlap. Check the acknowledgement rate and the viewer’s presentation rate to assess motion. Automatic mode can also reduce frame rate or resolution when encoding falls behind, then step back up as capacity returns. Fixed mode retains the selected limits.
 - Click the rate on the right of the session bar to adjust quality without reconnecting. Two 0.8.0 Macs support 1–30 Mbps and up to 60 fps. With a 0.7.5–0.7.8 peer the maximum is 15 Mbps. The right side shows current limits. The left shows receive rate and frame rate.
 - **Automatic** starts with a 3456 px long-edge ceiling, 15 Mbps and 60 fps on two 0.8.0 Macs. Smart fit (智能匹配) uses the window’s physical pixels to choose a resolution. Sustained scrolling or dragging can temporarily reduce the long edge to 3024 px. Recovery depends on network and encoder capacity. **Fixed** keeps the selected limits. Capture never upscales smaller sources.
 - Choose **适应窗口** to fit the window or **原始像素 1:1** to display received pixels at actual size. Hold Option and Command while dragging to pan locally. For small text, try a fixed 3456 px, 15 Mbps and 45 fps. The 原生 preset remains at 30 fps.
-- **显示** counts frames presented via Metal. The fallback counter **解码** measures decoded frames. The quality panel shows decoding time, time from decode to presentation, and the 95th percentile of presentation intervals. Gaps over half a second are excluded as idle.
+- **显示** counts frames presented via Metal. The fallback counter **解码** measures decoded frames. The quality panel shows decoding time, time from decode to presentation, and the 95th percentile of presentation intervals. Gaps over half a second without recent input are excluded as idle.
 - With the desktop focused, hold Option and press Tab to cycle remote apps. Add Shift to go back, release to confirm or press Esc to cancel. In single-window mode use the source list. Commands under **立即发送到远程 Mac** run once per click.
 - Choose **快捷键 → 仅接管 ⌘Tab** for Command-Tab alone or **全键盘接管** for more shortcuts. Both are off by default and require Accessibility on the viewer. In full mode, click the remote desktop and look for **接管中**. Moving the pointer out of the canvas or losing focus pauses routing. Click the desktop to resume. Code-free sessions remember the input method and shortcut mode. Click the picture to engage again after reconnecting. Changing sources exits full keyboard mode.
 - Full mode routes Command-Tab, Command-Space, Control-Space, Control-arrows, Command-grave, Control-Command-F and Command-M/H/W/Q. **Command-W closes the remote window and Command-Q quits the remote app.** Input method selection remains separate. Screen lock, screenshots and Force Quit are outside the shortcut list.
@@ -167,7 +174,7 @@ On a Mac, install Xcode Command Line Tools, JDK 21 and Gradle (tested with 9.2.1
 ./build.sh --init-key  # First build only. Use ./build.sh for subsequent builds.
 ./build-mac.sh         # Build and sign the universal Mac app.
 ./tests/run.sh         # Download test dependencies on the first run.
-./package.sh           # Write both packages and SHA256SUMS to build/release/0.8.0/.
+./package.sh           # Write both packages and SHA256SUMS to build/release/1.0.0/.
 ```
 
 Back up `.tools/signing/` privately. Android requires [the same signing key](https://developer.android.com/studio/publish/app-signing) for in-place updates. An APK signed with your own key cannot replace the release APK.

@@ -66,7 +66,7 @@ final class Server {
         let sessions = [phone, viewer].filter { $0.active }
         return !sessions.isEmpty && sessions.allSatisfy { $0.canUseCurtain }
     }
-    var desktops: [Desktop] { [phone.desktop, viewer.desktop] }
+    var desktops: [Desktop] { [phone.desktop, viewer.desktop] + [viewer.preview].compactMap { $0 } }
     func takeStreamStats() -> [StreamMeter.Sample] {
         [viewer, phone].compactMap { $0.takeStreamStats() }
     }
@@ -195,6 +195,73 @@ private final class PeerSession {
     var changed: ((Bool) -> Void)?
     var blocked: Bool { attempts >= 5 }
     let desktop = Desktop()
+    private(set) var preview: Desktop?
+    private var supportsPreview = false
+    private var listedDisplays = Set<UInt32>()
+    private var pendingPreview: Data?
+    private var previewBusy = false
+    private var previewID: UInt32 = 0
+    private var previewRetry: DispatchWorkItem?
+    private var mainSource = true
+
+    private func stopPreview(report: Bool = false) {
+        let old = preview
+        preview = nil
+        previewRetry?.cancel()
+        previewRetry = nil
+        pendingPreview = nil
+        previewBusy = false
+        previewID = 0
+        old?.stop()
+        if report { send(Data([29])) }
+    }
+
+    private func openPreview(_ id: UInt32) {
+        stopPreview()
+        guard id != 0 else { return }
+        guard pairedSession, macTrusted, video, !inputOnly, mainSource, !sourceLost,
+              !waitingForSource, !switching, frameGate == .open, listedDisplays.contains(id) else {
+            stopPreview(report:true)
+            return
+        }
+        let stream = Desktop()
+        preview = stream
+        previewID = id
+        stream.previewOnly = true
+        stream.start(waitForSource:true, onFrame: { [weak self, weak stream] data in
+            guard let self, let stream, self.preview === stream else { return }
+            guard (1...512 * 1024).contains(data.count) else { self.stopPreview(report:true); return }
+            self.pendingPreview = data
+            self.flushPreview()
+        }, onError: { [weak self, weak stream] _ in
+            guard let self, let stream, self.preview === stream else { return }
+            self.stopPreview(report:true)
+        })
+        stream.chooseSource(kind:1, id:id) { [weak self, weak stream] ok in
+            guard let self, let stream, self.preview === stream, !ok else { return }
+            self.stopPreview(report:true)
+        }
+    }
+
+    // 同一限速队列，副屏只保留一张待发图。主屏繁忙时让路，ACK 后才发下一张。
+    private func flushPreview() {
+        guard let data = pendingPreview, !previewBusy, previewRetry == nil else { return }
+        if (pacer?.remaining ?? 0) > 0 || sentFrames.count >= frameWindow.limit {
+            let work = DispatchWorkItem { [weak self] in
+                self?.previewRetry = nil
+                self?.flushPreview()
+            }
+            previewRetry = work
+            DispatchQueue.main.asyncAfter(deadline:.now() + 0.12, execute:work)
+            return
+        }
+        previewBusy = true
+        pendingPreview = nil
+        var packet = Data([30] + bytes(Int(previewID >> 16)) + bytes(Int(previewID & 65535)))
+        packet.append(contentsOf: bytes(data.count >> 16) + bytes(data.count & 65535))
+        packet.append(data)
+        send(packet)
+    }
     var canUseCurtain: Bool { pairedSession && video && !sourceLost && !waitingForSource && sentCodec != nil }
     private var client: NWConnection?
     private(set) var active = false
@@ -497,12 +564,13 @@ private final class PeerSession {
 
     private func next() {
         read(1) { tag in
-            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7, 4, 1, 2, 4]
+            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7, 4, 1, 2, 4, 4, 4]
             let kind = Int(tag[0])
             guard sizes.indices.contains(kind), kind != 0, kind <= 10 || self.extended,
                   kind <= 17 || self.features,
                   kind < 21 || self.fromMac,
-                  !self.fromMac || [1,2,3,4,7,9,13,15,18,21].contains(kind) || (self.modern && [11,12,14,17,22,23,24].contains(kind)) else {
+                  !self.fromMac || [1,2,3,4,7,9,13,15,18,21].contains(kind) || (self.modern && [11,12,14,17,22,23,24].contains(kind)) ||
+                    (self.supportsPreview && [25,26].contains(kind)) else {
                 self.disconnect(); return
             }
             if sizes[kind] == 0 {
@@ -534,6 +602,10 @@ private final class PeerSession {
             self.read(sizes[kind]) { body in
                 func number(_ i: Int) -> Int { Int(body[i]) * 256 + Int(body[i+1]) }
                 switch kind {
+                case 25, 26:
+                    let id = UInt32(number(0)) << 16 | UInt32(number(2))
+                    if kind == 25 { self.openPreview(id) }
+                    else if self.previewID == id { self.previewBusy = false; self.flushPreview() }
                 case 21, 24:
                     guard let settings = MacStream(Int(body[0]), Int(body[1]), number(2)) else {
                         self.disconnect(); return
@@ -632,6 +704,9 @@ private final class PeerSession {
                         self.waitingForSource = body[3] == 1
                         self.exchange.output = { [weak self] packet in self?.send(packet) }
                         self.updateAccess()
+                    } else if self.modern, self.pairedSession, !self.video, body == [80,68,56,1] {
+                        self.supportsPreview = true
+                        self.send(Data([28]))
                     } else { self.send(Data([14] + body)) }
                 case 10:
                     if self.features && body[0] <= (self.supportsSaver ? 3 : 2) {
@@ -719,6 +794,7 @@ private final class PeerSession {
             guard let self, let c, self.client === c else { return }
             self.listing = false
             let sources: [(UInt8, UInt32, String)] = [(0, 0, "主显示器")] + entries.prefix(127)
+            self.listedDisplays = Set(sources.filter { $0.0 == 1 }.map { $0.1 })
             var reply = Data([10] + bytes(sources.count))
             for (kind, id, name) in sources {
                 reply.append(kind)
@@ -736,6 +812,7 @@ private final class PeerSession {
             send(Data([11, 0, 0, 0, 0, 0]))
             return
         }
+        stopPreview()
         if waitingForSource { setVideo(true) }
         // 切换期间不接受旧画面的坐标。只有手机解码新来源的第一帧并确认后才解锁输入。
         desktop.switchApplication(8)
@@ -748,6 +825,7 @@ private final class PeerSession {
             guard let self, let c, self.client === c else { return }
             self.switching = false
             if ok {
+                self.mainSource = kind == 0
                 self.frameGate = .waitingForFrame
                 self.waitingForSource = false
                 self.sourceLost = false
@@ -909,6 +987,7 @@ private final class PeerSession {
         }, onError: { [weak self, weak c = client] message in
             guard let self, let c, self.client === c, self.video else { return }
             if !self.extended { self.endSession(message); return }
+            self.stopPreview()
             self.sourceLost = true
             self.frameGate = .open
             self.latest = nil
@@ -922,6 +1001,10 @@ private final class PeerSession {
     }
 
     private func disconnect(finalPacket: Data? = nil) {
+        stopPreview()
+        supportsPreview = false
+        listedDisplays.removeAll()
+        mainSource = true
         let wasPaired = active
         let old = client
         modern = false

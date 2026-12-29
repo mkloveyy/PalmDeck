@@ -30,6 +30,45 @@ struct ViewerSource: Hashable {
     static let main = ViewerSource(kind: 0, id: 0, title: "主显示器")
 }
 
+// 只处理控制端主动要求的 JPEG。主机自身的编码重试由 Desktop 管理。
+struct DecodeRecovery {
+    private var failures = 0
+    private var stableSince: Double?
+    private var retryAt: Double?
+    private var deadline: Double?
+    var waiting: Bool { retryAt != nil }
+    mutating func failed(at now: Double) -> Bool {
+        guard retryAt == nil else { return false }
+        stableSince = nil
+        deadline = nil
+        failures = min(6, failures + 1)
+        retryAt = now + Double(min(60, 1 << failures))
+        return true
+    }
+    mutating func tick(at now: Double) -> Bool? {
+        if let retryAt, now >= retryAt {
+            self.retryAt = nil
+            deadline = now + 5
+            return true
+        }
+        if let deadline, now >= deadline, failed(at: now) { return false }
+        return nil
+    }
+    mutating func decoded(at now: Double) {
+        deadline = nil
+        if let stableSince {
+            if now - stableSince >= 10 { failures = 0 }
+        } else { stableSince = now }
+    }
+}
+
+struct ViewerSample {
+    let time, fps, mbps: Double
+    let rtt: Double?
+    let gaps: Int
+    let displayed: Bool
+}
+
 final class ViewerLink: ObservableObject {
     @Published private(set) var message = ""
     @Published private(set) var busy = false
@@ -82,6 +121,39 @@ final class ViewerLink: ObservableObject {
         // 未选择过才使用默认值。临时暂停持续到主动断开，网络重试不能解除。
         syncClipboard = !pauseClipboard && (defaults.object(forKey: preferenceKey + ".clipboard") as? Bool ?? true)
     }
+    private var explicitQuality = false
+    private var registeringKey: String?
+    private var qualityKey: String? { preferenceKey ?? (paired ? registeringKey : nil) }
+    private func saveQuality() {
+        guard let preferenceKey = qualityKey, modern, !retrying else { return }
+        var saved: [String:Any] = ["auto":automatic, "display":displayMode.rawValue,
+                                   "limit":[ceiling.mbps,ceiling.fps,ceiling.width]]
+        if let fixed { saved["fixed"] = [fixed.mbps,fixed.fps,fixed.width] }
+        defaults.set(saved, forKey: preferenceKey + ".quality")
+    }
+    private func restoreQuality() {
+        guard !retrying else { return }
+        ceiling = compatible(wideRate ? .clarity : .standard)
+        if let preferenceKey,
+           let saved = defaults.dictionary(forKey: preferenceKey + ".quality") {
+            func stream(_ key: String) -> MacStream? {
+                guard let v = saved[key] as? [Int], v.count == 3, let valid = MacStream(v[0],v[1],v[2]) else { return nil }
+                return compatible(valid)
+            }
+            ceiling = stream("limit") ?? ceiling
+            if !explicitQuality {
+                fixed = stream("fixed")
+                automatic = fixed == nil || (saved["auto"] as? Bool ?? true)
+                if let fixed { quality = fixed }
+            }
+            displayMode = DisplayMode(rawValue: saved["display"] as? String ?? "") ?? .smart
+        }
+        if explicitQuality { saveQuality() }
+    }
+    func chooseDisplay(_ mode: DisplayMode) {
+        displayMode = mode
+        saveQuality()
+    }
     private var player: ViewerSound?
     private var requestedSound = false
     private var pendingSource: ViewerSource?
@@ -128,9 +200,10 @@ final class ViewerLink: ObservableObject {
         guard ready, time > lastPresented, time >= image.decodedAt else { return }
         let interval = time - lastPresented
         // 长时间无画面更新可能只是阅读静止内容，单独排除空闲间隔。
-        if interval <= 0.5 {
-            intervals.append(interval)
-            if interval > 0.080 { stalls += 1 }
+        if lastPresented > 0 && (interval <= 0.5 || (lastInput > lastPresented && time >= lastInput && time - lastInput <= 2)) {
+            let gap = interval > 0.5 ? time - lastInput : interval
+            intervals.append(gap)
+            if gap > 0.080 { stalls += 1 }
         }
         lastPresented = time
         hasPresentation = true
@@ -169,7 +242,32 @@ final class ViewerLink: ObservableObject {
     private var ping: UInt32 = 0
     private var latency = "—"
     private var codec = "等待首帧"
-    private var fellBack = false
+    private var recovery = DecodeRecovery()
+    @Published private(set) var history = [ViewerSample]()
+    @Published private(set) var recoveryNote = ""
+    private var lastInput = -Double.infinity
+    private var lastPong = -Double.infinity
+    var indicator: String {
+        guard ready, let last = history.last else { return "等待采样" }
+        if !recoveryNote.isEmpty { return "解码恢复中" }
+        if (last.rtt ?? 0) >= 180 { return "往返延迟偏高" }
+        if history.suffix(3).reduce(0, { $0 + $1.gaps }) >= 3 { return "画面间隔偏长" }
+        if last.fps == 0 { return "暂无新帧" }
+        return last.rtt == nil ? "等待延迟数据" : "已出画"
+    }
+    private func requestCodec(_ avc: Bool) {
+        decoder = MacDecoder()
+        send([18,avc ? 1 : 0])
+        recoveryNote = avc ? "正在重试 H.264" : "JPEG 过渡中，将自动重试 H.264"
+    }
+    private func resetDecoding() {
+        if recovery.waiting { send([18,1]) }
+        recovery = DecodeRecovery()
+        recoveryNote = ""
+        decoder = MacDecoder()
+        lastPresented = 0
+        lastInput = -.infinity
+    }
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private var pending = 0
     private let keyForHost: (String,Bool) -> P256.Signing.PrivateKey?
@@ -199,8 +297,7 @@ final class ViewerLink: ObservableObject {
         codec = "等待首帧"
         stats = codec
         latency = "—"
-        decoder = MacDecoder()
-        fellBack = false
+        resetDecoding()
         received = 0
         previous = 0
         frames = 0
@@ -254,9 +351,10 @@ final class ViewerLink: ObservableObject {
             if remember {
                 if let der = keyForHost(host, true)?.publicKey.derRepresentation {
                     // 重新配对须重新同意，不复用同一地址的旧许可。
-                    for name in ["clipboard","keyboard","remoteInput"] {
+                    for name in ["clipboard","keyboard","remoteInput","quality"] {
                         defaults.removeObject(forKey: "viewer.\(host).\(der.base64EncodedString()).\(name)")
                     }
+                    registeringKey = "viewer.\(host).\(der.base64EncodedString())"
                     send([9,0,UInt8(der.count)] + der)
                 } else { message = "无法保存钥匙串，本次为临时连接。" }
             }
@@ -274,7 +372,14 @@ final class ViewerLink: ObservableObject {
         let t = now
         if t - lastRx > 16 { lost("主机响应超时。"); return }
         let elapsed = max(0.01, t - lastTick)
+        if live, pendingSource == nil, let avc = recovery.tick(at: t) { requestCodec(avc) }
+        if t - lastPong > 2.5 { latency = "—" }
         let useDisplay = hasPresentation && !codec.hasPrefix("JPEG")
+        history.removeAll { t - $0.time >= 60 }
+        if history.count >= 60 { history.removeFirst() }
+        history.append(ViewerSample(time:t, fps:Double(useDisplay ? shown : frames) / elapsed,
+                                    mbps:Double(received - previous) * 8e-6 / elapsed,
+                                    rtt:Double(latency), gaps:stalls, displayed:useDisplay))
         stats = String(format: "%@ · %.1f Mbps · %@ %.0f fps · RTT %@ ms · %.1f MB",
                        codec, Double(received - previous) * 8e-6 / elapsed, useDisplay ? "显示" : "解码",
                        Double(useDisplay ? shown : frames) / elapsed, latency, Double(received) / 1e6)
@@ -284,7 +389,7 @@ final class ViewerLink: ObservableObject {
         let p95 = intervals.isEmpty ? "—" : ms(intervals.sorted()[Int(ceil(Double(intervals.count)*0.95))-1],1)
         diagnostics = String(format:"解码 %.0f fps · %@", Double(frames) / elapsed, ms(decodeTime,frames))
             + "   解码后到显示 " + ms(renderTime,shown)
-            + "\n显示间隔 P95 " + p95 + "   80–500 ms 长间隔 \(stalls) 次"
+            + "\n本秒显示间隔 P95 " + p95 + "   超过 80 ms \(stalls) 次"
         decodeTime = 0
         renderTime = 0
         shown = 0
@@ -299,6 +404,9 @@ final class ViewerLink: ObservableObject {
     }
 
     private func resetTransport() {
+        history.removeAll()
+        recovery = DecodeRecovery()
+        recoveryNote = ""
         timer?.invalidate()
         timer = nil
         retry?.cancel()
@@ -307,6 +415,7 @@ final class ViewerLink: ObservableObject {
         connection = nil
         exchange.disconnect()
         preferenceKey = nil
+        registeringKey = nil
         syncClipboard = false
         remoteInput = true
         keyboardEngaged = false
@@ -334,6 +443,8 @@ final class ViewerLink: ObservableObject {
         ready = false
         applied = nil
         lastImage = nil
+        supportsPreview = false
+        clearPreview()
         sources = []
         pendingSource = nil
         confirmFrame = false
@@ -361,8 +472,11 @@ final class ViewerLink: ObservableObject {
         address = nil
         pauseClipboard = false
         fixed = nil
+        explicitQuality = false
+        automatic = true
         ceiling = .standard
-        quality = quality.capped(at: .standard)
+        quality = .office
+        displayMode = .smart
         source = .main
         busy = false
         live = false
@@ -385,20 +499,26 @@ final class ViewerLink: ObservableObject {
     func setCeiling(_ config: MacStream) {
         guard supportsClarity, automatic else { return }
         ceiling = compatible(config)
+        saveQuality()
         if applied != nil { sendQuality() }
     }
 
     func setQuality(_ config: MacStream?) {
+        if !live { explicitQuality = true }
         automatic = config == nil
         if let config {
             quality = compatible(config)
             fixed = quality
         }
+        saveQuality()
         if applied != nil { sendQuality() }
     }
 
     func input(_ bytes: [UInt8]) {
         guard ready, pendingSource == nil else { return }
+        if bytes.first == 2 || bytes.first == 4 || bytes.first == 13 || (bytes.first == 1 && bytes.last != 0) {
+            if lastInput <= lastPresented || CACurrentMediaTime() - lastInput > 2 { lastInput = CACurrentMediaTime() }
+        }
         if bytes == [13,9,1] || bytes == [13,9,9] || bytes == [13,9,11] {
             exchange.paste { [weak self] in
                 guard let self, ready, pendingSource == nil else { return }
@@ -417,6 +537,49 @@ final class ViewerLink: ObservableObject {
         send([14,requestedSound ? 1 : 0])
     }
 
+    @Published private(set) var supportsPreview = false
+    @Published private(set) var previewSource: ViewerSource?
+    @Published private(set) var previewImage: CGImage?
+    private var previewGeneration = 0
+    func preview(_ choice: ViewerSource?) {
+        guard supportsPreview else { return }
+        if let choice {
+            guard ready, source.kind == 0, pendingSource == nil, choice.kind == 1,
+                  choice.id != 0, sources.contains(choice) else { return }
+        }
+        clearPreview()
+        previewSource = choice
+        var id = (choice?.id ?? 0).bigEndian
+        send([25] + withUnsafeBytes(of:&id) { Array($0) })
+    }
+    private func clearPreview() {
+        previewGeneration &+= 1
+        previewImage = nil
+        previewSource = nil
+    }
+    private func readPreview() {
+        read(8) { [self] header in
+            let id = header.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            let length = header.suffix(4).reduce(0) { $0 * 256 + Int($1) }
+            guard supportsPreview, (1...512*1024).contains(length) else { close("副屏画面异常"); return }
+            read(length) { [self] bytes in
+                if previewSource?.id == id {
+                    let generation = previewGeneration
+                    decoding.async { [weak self] in
+                        let image = MacDecoder.jpeg(bytes,limit:960)
+                        DispatchQueue.main.async {
+                            guard let self, self.previewGeneration == generation else { return }
+                            guard let image else { self.preview(nil); self.message = "副屏解码失败"; return }
+                            self.previewImage = image
+                            self.send([26] + header.prefix(4))
+                        }
+                    }
+                }
+                next()
+            }
+        }
+    }
+
     func listSources() {
         guard modern, applied != nil else { return }
         sources = []
@@ -428,6 +591,7 @@ final class ViewerLink: ObservableObject {
         exchange.cancelPaste()
         if canSwitchApps { input([13,55,8]) }
         if keyboardMode == .full { keyboardMode = .local }
+        clearPreview()
         pendingSource = choice
         message = "正在切换画面…"
         var id = choice.id.bigEndian
@@ -524,7 +688,7 @@ final class ViewerLink: ObservableObject {
                         source = choice
                         ready = false
                         lastImage = nil
-                        decoder = MacDecoder()
+                        resetDecoding()
                         confirmFrame = true
                         message = "等待新画面…"
                     } else { message = "无法切换，请重新选择。" }
@@ -562,16 +726,29 @@ final class ViewerLink: ObservableObject {
                     if !modern {
                         modern = true
                         exchange.output = { [weak self] in self?.send(Array($0)) }
+                        if preferenceKey != nil { send([15,80,68,56,1]) }
                         restorePreferences()
                         // 新版首次协商按原生上限起步，网络重试沿用用户刚才的选择。
-                        ceiling = compatible(wideRate && !retrying ? .clarity : ceiling)
+                        restoreQuality()
+                        ceiling = compatible(ceiling)
                         quality = supportsAppSwitch ? compatible(quality) : quality.legacy
                         sendQuality()
                     }
                     exchange.setSync(syncClipboard)
                     next()
                 }
+            case 28:
+                guard modern, preferenceKey != nil else { close("副屏协商异常"); return }
+                supportsPreview = true
+                next()
+            case 29:
+                clearPreview()
+                message = "副屏不可用，请刷新屏幕列表。"
+                next()
+            case 30: readPreview()
             case 27:
+                resetDecoding()
+                clearPreview()
                 ready = false
                 lastImage = nil
                 confirmFrame = false
@@ -586,7 +763,9 @@ final class ViewerLink: ObservableObject {
                         next()
                         return
                     }
+                    if data == Data([80,68,56,1]) { next(); return }
                     let stamp = data.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+                    lastPong = now
                     latency = String(UInt32(truncatingIfNeeded: Int64(now * 1000)) &- stamp)
                     next()
                 }
@@ -622,7 +801,13 @@ final class ViewerLink: ObservableObject {
             let label = avc ? (decoder.hardware ? "H.264 硬解" : "H.264 软解") : "JPEG"
             DispatchQueue.main.async {
                 guard let self, let c, self.connection === c else { return }
-                if let image {
+                if avc && self.recovery.waiting {
+                    // 回退指令发出之前已在途的预测帧不能重置恢复计划。
+                } else if let image {
+                    if avc {
+                        self.recovery.decoded(at: self.now)
+                        if !self.recoveryNote.isEmpty { self.recoveryNote = "" }
+                    }
                     self.codec = "\(label)  \(image.width)×\(image.height)"
                     self.frames += 1
                     self.decodeTime += image.decodedAt - start
@@ -635,11 +820,7 @@ final class ViewerLink: ObservableObject {
                     self.lastImage = image
                     self.frame?(image)
                 } else if avc {
-                    if !self.fellBack {
-                        self.fellBack = true
-                        self.send([18,0])
-                        self.message = "H.264 解码失败，已请求 JPEG。"
-                    }
+                    if self.recovery.failed(at: self.now) { self.requestCodec(false) }
                 } else { self.close("画面解码失败。"); return }
                 self.send([7])
                 self.next()
