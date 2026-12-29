@@ -1,0 +1,25 @@
+README.md
+  s_de6c90f1991906::t_600ba4e0c1cebb 7,24,26,29,45,68,74,173
+COMPARISON.md
+  s_de6c90f1991906::t_600ba4e0c1cebb 3,7
+tests/integration/MacViewer.swift
+  s_de6c90f1991906::t_00ed660feba628 127-131,136-137,149,163,187-189,193
+README.en.md
+  s_de6c90f1991906::t_600ba4e0c1cebb 3,13,21,23,26,36,125,155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "08a2a641a5a22a69b33b87c8f484bb3eae0e974a",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
