@@ -1,0 +1,32 @@
+README.md
+  s_de6c90f1991906::t_a38610025e26a2 24,26,29,36
+tests/integration/MacViewer.swift
+  s_de6c90f1991906::t_36412dda86c6db 262-273
+  s_de6c90f1991906::t_9033fcda35375c 56,173,277-283,318-319
+mac/ViewerLink.swift
+  s_de6c90f1991906::t_36412dda86c6db 45,56,62,77,81-82,243,281
+README.en.md
+  s_de6c90f1991906::t_a38610025e26a2 21,23,26,33
+mac/Info.plist
+  s_de6c90f1991906::t_36412dda86c6db 9-10
+mac/RemoteCanvas.swift
+  s_de6c90f1991906::t_36412dda86c6db 24
+mac/ViewerUI.swift
+  s_de6c90f1991906::t_36412dda86c6db 120-121,124-126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "62f175a1fa534639e72d5ec796438657448ce04b",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
