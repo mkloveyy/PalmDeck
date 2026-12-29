@@ -1,0 +1,35 @@
+mac/Info.plist
+  s_de6c90f1991906::t_47d60dfcfccf5a 9-10
+tests/VideoTest.swift
+  s_de6c90f1991906::t_5fb87e255147ea 68-99,180-207
+mac/VideoEncoder.swift
+  s_de6c90f1991906::t_7fdd15bb79904a 257-262,264-277,282-287,299-303,305,315-320,329,331-333,341-342
+  s_de6c90f1991906::t_a7c8fee1d80332 263,304
+  s_de6c90f1991906::t_232527a3a966f7 353,363,375,378-381,390-392,398-401
+  s_de6c90f1991906::t_47d60dfcfccf5a 60,63,141-143,145,168-196,343-352,354-362,364-374,376-377,382-389,393-397,402-410
+README.en.md
+  s_de6c90f1991906::t_49e1c9b8c1b6c8 28
+README.md
+  s_de6c90f1991906::t_49e1c9b8c1b6c8 31
+mac/Server.swift
+  s_de6c90f1991906::t_7fdd15bb79904a 306,777-779
+mac/Desktop.swift
+  s_de6c90f1991906::t_5fb87e255147ea 522-526
+  s_de6c90f1991906::t_232527a3a966f7 13-14,34-35,215,346,423,455-456,472-481,483,485,488,490-493,498,502-504,507-520,527-535,548-572,575-577
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "43cb92bff5eaa1d013e2e2dcf2e205b74648afb9",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
