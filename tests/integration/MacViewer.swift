@@ -47,6 +47,22 @@ import VideoToolbox
         precondition(!host.macTrusted && host.trusted)
         connect(code)
         wait("注册并收到首帧") { link.paired && link.live && link.lastImage != nil }
+        precondition(link.modern && link.automatic && link.applied?.mbps == 10 && link.permissions == 0)
+        let highRate = MacStream(12,60,2560)!
+        link.changeMode(automatic: false)
+        precondition(link.quality == link.applied)
+        link.setQuality(highRate)
+        wait("固定 60 帧") { link.applied == highRate }
+        link.changeMode(automatic: true)
+        wait("切回自动") { link.applied == highRate.legacy }
+        link.changeMode(automatic: false)
+        wait("保留手动参数") { link.applied == highRate }
+        host.macAccess = 7
+        link.setQuality(.office)
+        wait("手动档") { link.applied == .office }
+        precondition(link.permissions == 0)
+        link.setQuality(nil)
+        wait("回到自动") { link.applied?.mbps == 10 }
         precondition(host.macTrusted && host.macConnected && host.preferenceDevice == phone)
         // macOS 默认只配置一个回环地址，用第二个回环监听器模拟来自手机 IP 的连接。
         let params = NWParameters(tls:nil,tcp:NWProtocolTCP.Options())
@@ -89,11 +105,33 @@ import VideoToolbox
         let canvas = RemoteCanvas(frame:NSRect(x:0,y:0,width:600,height:500))
         canvas.output = { link.send($0) }
         canvas.show(link.lastImage!)
+        precondition(link.canSwitchApps)
+        canvas.configureSwitching(link)
+        func keyEvent(_ code: UInt16, _ flags: NSEvent.ModifierFlags, _ type: NSEvent.EventType = .keyDown) -> NSEvent {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
+        }
+        canvas.keyDown(with: keyEvent(48,.option))
+        canvas.keyDown(with: keyEvent(48,[.option,.shift]))
+        canvas.flagsChanged(with: keyEvent(58,[],.flagsChanged))
+        wait("切换并确认") { events.suffix(3).elementsEqual(["switch 1","switch 9","switch 0"]) }
+        link.routeCommandTab = true
+        canvas.configureSwitching(link)
+        canvas.keyDown(with: keyEvent(48,.command))
+        canvas.keyDown(with: keyEvent(53,.command))
+        canvas.keyDown(with: keyEvent(48,.command))
+        canvas.stopRouting()
+        wait("Esc 和失焦取消") { events.suffix(4).elementsEqual(["switch 1","switch 8","switch 1","switch 8"]) }
+        print("PASS 自动与固定热切换、12 Mbps / 60 fps 档、正反向切换应用、松手确认、Esc 和失焦取消")
         canvas.setMarkedText("ni",selectedRange:NSRange(location:2,length:0),replacementRange:NSRange())
         canvas.insertText("你好 👋",replacementRange:NSRange())
         link.send([13,8,1,2,0,10,0,20])
         wait("输入") { events.contains("text 你好 👋") && events.contains("shortcut 8 1") && events.contains("scroll 10 20") }
         precondition(!events.contains("text ni"))
+        canvas.remoteInput = true
+        canvas.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "N", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45)!)
+        wait("远程输入按键") { events.contains("shortcut 45 8") }
         let low = MacStream(2,15,1920)!
         link.send(low.packet)
         wait("切换码率") { link.applied == low }
@@ -109,7 +147,7 @@ import VideoToolbox
         let time = Date().timeIntervalSince(begin)
         precondition(time > 0.85 && time < 3, "250 KB at 2 Mbps took \(time) s")
         print("2 Mbps 实际传输 250 KB 用时",time)
-        for rate in [7,10] {
+        for rate in [7,10,12] {
             let start = Date()
             let image = link.lastImage
             link.send(MacStream(rate,30,2560)!.packet)
@@ -128,18 +166,60 @@ import VideoToolbox
         precondition(host.phoneConnected)
         connect("")
         wait("免码") { link.live && link.paired && link.lastImage != nil }
+        wait("远程权限") { link.permissions == 7 }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sourceFile = folder.appendingPathComponent("源.dat")
+        let received = folder.appendingPathComponent("主机.dat")
+        let returned = folder.appendingPathComponent("控制端.dat")
+        let payload = Data(repeating: 6, count: 65537)
+        try! payload.write(to: sourceFile)
+        host.macExchange.chooseDestination = { _,accept in accept(received) }
+        link.exchange.chooseDestination = { _,accept in accept(returned) }
+        link.exchange.sendFile(sourceFile)
+        wait("发送文件") { !link.exchange.busy }
+        host.macExchange.sendFile(received)
+        wait("取回文件") { !host.macExchange.busy }
+        precondition((try? Data(contentsOf: returned)) == payload)
+        // 只测模拟主机的音频请求和撤权，不开启扬声器。
+        link.send([14,1])
+        wait("主机开启音频") { events.contains("audio on") }
+        host.macAccess = 0
+        wait("主机关闭音频") { events.contains("audio off") }
+        wait("撤销可选权限") { link.permissions == 0 }
+        link.listSources()
+        wait("枚举屏幕和窗口") { link.sources.count == 3 }
+        for choice in link.sources.dropFirst() {
+            link.select(choice)
+            wait("选源解码") { link.source == choice && link.ready }
+            precondition(link.canSwitchApps == (choice.kind != 2))
+            link.input([13,49,4])
+            wait("恢复控制") { events.contains("shortcut 49 4") }
+        }
+        let starts = events.filter { $0 == "start" }.count
+        let selected = link.source
+        host.stop()
+        wait("网络中断") { link.retrying && !link.ready }
+        host.start()
+        wait("自动免码重连并恢复窗口") { link.live && link.ready && !link.retrying && link.source == selected }
+        precondition(events.filter { $0 == "start" }.count == starts && events.contains("prepare"))
+        precondition(link.permissions == 0)
+        let resumedPhone = phoneConnect()
+        print("PASS Mac 远程输入、自动与手动档、分项授权、窗口及副屏、断线恢复时不采集主屏")
         host.forgetMac()
         wait("单独撤销") { !link.busy && !host.macConnected }
         precondition(!host.macTrusted && host.trusted && host.preferenceDevice == phone)
         connect("")
         wait("拒绝已撤销的密钥") { !link.busy }
         precondition(d.data(forKey:"trustedXiaomiPublicKey") == phone && d.dictionary(forKey:"phonePreferences")?["wake"] as? Bool == true)
-        second.send(content:Data([4,51]),completion:.idempotent)
+        resumedPhone.send(content:Data([4,51]),completion:.idempotent)
         wait("Mac 撤销后手机仍可控制") { events.contains("key 51") }
         host.stop()
         precondition(!host.phoneConnected && !host.macConnected)
         adapter.cancel()
         second.cancel()
+        resumedPhone.cancel()
         print("PASS 模拟双端并发出画、拖动互斥、任一端退出及 Mac 撤销时另一端继续控制")
         print("PASS Mac 错码、首帧、输入法提交、快捷键、滚动、统计、切档、独立授权、免码重连、撤销及手机配对隔离")
     }

@@ -25,6 +25,9 @@ build/test/UpdateTest
 swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
   mac/SystemSound.swift tests/SystemSoundTest.swift -o build/test/SystemSoundTest
 build/test/SystemSoundTest
+swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
+  mac/{MacExchange,ViewerSound}.swift tests/ExchangeTest.swift -o build/test/ExchangeTest
+build/test/ExchangeTest
 tests/check-upgrade.sh build/PalmDeck.apk
 javac --release 11 -encoding UTF-8 -d build/test \
   app/src/main/java/dev/palmdeck/{Gesture,Link,EditorFocus}.java tests/{GestureTest,LinkTest,EditorFocusTest}.java

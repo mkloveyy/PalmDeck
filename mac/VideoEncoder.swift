@@ -8,13 +8,13 @@ struct VideoAdaptation {
     private var fast = 0
     private var changedAt: TimeInterval = -.infinity
 
-    mutating func acknowledge(_ elapsed: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    mutating func acknowledge(_ elapsed: TimeInterval, ceiling: Int = 3, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         guard elapsed > 0, elapsed.isFinite, now - changedAt >= 2 else { return false }
         slow = elapsed >= 0.18 ? slow + 1 : 0
         fast = elapsed <= 0.08 ? fast + 1 : 0
         // 短暂抖动不换档，持续拥塞仍可快速降档。升档至少间隔八秒。
         if slow >= 5 && level > 0 { level -= 1 }
-        else if fast >= 30 && level < 3 && now - changedAt >= 8 { level += 1 }
+        else if fast >= 30 && level < ceiling && now - changedAt >= 8 { level += 1 }
         else { return false }
         changedAt = now
         slow = 0
@@ -29,12 +29,13 @@ struct MacStream: Equatable {
     let width: Int
 
     init?(_ mbps: Int, _ fps: Int, _ width: Int) {
-        guard (1...10).contains(mbps), [15,20,24,30,45].contains(fps),
+        guard (1...12).contains(mbps), [15,20,24,30,45,60].contains(fps),
               [1280,1600,1920,2560].contains(width) else { return nil }
         self.mbps = mbps
         self.fps = fps
         self.width = width
     }
+    var legacy: MacStream { MacStream(min(10,mbps),min(45,fps),width)! }
     static let office = MacStream(7,30,2560)!
     var packet: [UInt8] { [21, UInt8(mbps), UInt8(fps), UInt8(width >> 8), UInt8(width & 255)] }
 }
@@ -203,5 +204,43 @@ final class VideoEncoder {
         }
         guard picture, result.count <= 6 * 1024 * 1024 else { return nil }
         return (result, key)
+    }
+}
+
+// 控制端只在解码后回 ACK。扣除单帧按上限发完所需的时间，另看发送器中仍然积压的字节。
+struct MacAdaptation {
+    private static let steps = [MacStream(2,15,1920)!, MacStream(4,30,2560)!, MacStream(7,45,2560)!, MacStream(10,45,2560)!, MacStream(12,60,2560)!]
+    private var state = VideoAdaptation()
+    private var rapidFrames = 0
+    private var previous = -Double.infinity
+    var current: MacStream { Self.steps[state.level] }
+
+    mutating func sample(elapsed: Double, bytes: Int, queued: Int,
+                         now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> MacStream? {
+        let perSecond = Double(current.mbps * 125000)
+        let delay = max(0.001, elapsed - Double(bytes) / perSecond, Double(queued) / perSecond)
+        // 只有在连续刷新且解码回执及时的情况下才尝试 60 fps，避免静止时反复重建编码器。
+        if state.level == 3 && now - previous <= 0.075 && elapsed <= 0.05 && queued < 12500 {
+            rapidFrames = min(60, rapidFrames + 1)
+        } else { rapidFrames = 0 }
+        previous = now
+        let ceiling = rapidFrames == 60 ? 4 : 3
+        guard state.acknowledge(delay, ceiling: ceiling, now: now) else { return nil }
+        rapidFrames = 0
+        return current
+    }
+}
+
+// 仅在两帧不足以覆盖往返时间且发送队列已排空时允许第三帧。手动和自动档共用。
+struct MacFrameWindow {
+    private var healthy = 0
+    var limit: Int { healthy >= 4 ? 3 : 2 }
+    mutating func observe(fps: Int, elapsed: Double, queued: Int) {
+        let frames = elapsed * Double(fps)
+        if fps >= 45, frames > 2, frames <= 3, queued == 0 {
+            healthy = min(4, healthy + 1)
+        } else if fps < 45 || queued > 0 || frames > 3 || frames < 1.7 {
+            healthy = 0
+        }
     }
 }

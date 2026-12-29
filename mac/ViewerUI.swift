@@ -44,36 +44,48 @@ final class ViewerController: NSObject, ObservableObject, NSWindowDelegate {
 private struct StreamChooser: View {
     @ObservedObject var link: ViewerLink
     private var stream: MacStream { link.quality }
+    private var presets: [(String,Int,Int,Int)] {
+        var options = [("省流",2,15,1920),("开发",4,20,2560),("办公",7,30,2560),("高清",10,45,2560)]
+        if link.expandedRates { options.append(("高帧",12,60,2560)) }
+        return options
+    }
     private func apply(_ config: MacStream) {
-        link.quality = config
-        if link.live { link.send(config.packet) }
+        link.setQuality(config)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                ForEach([("省流",2,15,1920),("开发",4,20,2560),("办公",7,30,2560),("高清",10,45,2560)], id: \.1) { label, rate, fps, width in
+                Toggle("自动画质", isOn: Binding(get: { link.automatic }, set: { link.changeMode(automatic: $0) }))
+                    .toggleStyle(.switch).disabled(link.live && !link.modern)
+                Spacer()
+                Text(link.automatic ? (link.expandedRates ? "2–12 Mbps · 最高 60 fps" : "2–10 Mbps · 最高 45 fps") : "固定上限").foregroundStyle(.secondary)
+            }
+            HStack {
+                ForEach(presets, id: \.1) { label, rate, fps, width in
                     let preset = MacStream(rate,fps,width)!
                     Button { apply(preset) } label: {
                         VStack(spacing: 4) {
                             Text(label).bold()
                             Text("\(rate) Mbps").font(.caption)
                         }.frame(maxWidth: .infinity).padding(.vertical, 8)
-                          .background(stream == preset ? accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
-                          .foregroundStyle(stream == preset ? Color.black : .white)
+                          .background(!link.automatic && stream == preset ? accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                          .foregroundStyle(!link.automatic && stream == preset ? Color.black : .white)
                     }.buttonStyle(.plain)
                 }
             }
-            HStack {
-                Picker("画面长边", selection: Binding(get: { stream.width }, set: { apply(MacStream(stream.mbps,stream.fps,$0)!) })) {
-                    ForEach([1280,1600,1920,2560],id: \.self) { Text(String($0)+" px").tag($0) }
+            if !link.automatic {
+                HStack {
+                    Picker("画面长边", selection: Binding(get: { stream.width }, set: { apply(MacStream(stream.mbps,stream.fps,$0)!) })) {
+                        ForEach([1280,1600,1920,2560],id: \.self) { Text(String($0)+" px").tag($0) }
+                    }
+                    Picker("帧率", selection: Binding(get: { stream.fps }, set: { apply(MacStream(stream.mbps,$0,stream.width)!) })) {
+                        ForEach(link.expandedRates ? [15,20,24,30,45,60] : [15,20,24,30,45],id: \.self) { Text("\($0) fps").tag($0) }
+                    }
                 }
-                Picker("帧率", selection: Binding(get: { stream.fps }, set: { apply(MacStream(stream.mbps,$0,stream.width)!) })) {
-                    ForEach([15,20,24,30,45],id: \.self) { Text("\($0) fps").tag($0) }
-                }
+                Stepper("发送上限  \(stream.mbps) Mbps", value: Binding(get: { stream.mbps },
+                    set: { apply(MacStream($0,stream.fps,stream.width)!) }), in: 1...(link.expandedRates ? 12 : 10))
             }
-            Stepper("发送上限  \(stream.mbps) Mbps", value: Binding(get: { stream.mbps },
-                set: { apply(MacStream($0,stream.fps,stream.width)!) }), in: 1...10)
-            Text("限制主机发送的会话数据。网络封装和重传会增加实际流量。")
+            Text(link.automatic ? "根据网络状况降档或恢复。选择任一档位可手动调节。" : "网络封装和重传会增加实际流量。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -121,18 +133,198 @@ struct ViewerSetup: View {
     }
 }
 
+private struct FileTools: View {
+    @ObservedObject var exchange: MacExchange
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                let panel = NSOpenPanel()
+                panel.allowsMultipleSelection = false
+                panel.canChooseDirectories = false
+                panel.begin { result in
+                    if result == .OK, let url = panel.url { exchange.sendFile(url) }
+                }
+            } label: {
+                Label("拖入文件或点此选择", systemImage: "doc.badge.arrow.up")
+                    .frame(maxWidth: .infinity, minHeight: 45)
+                    .background(accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            }.buttonStyle(.plain).foregroundStyle(accent)
+                .disabled(exchange.busy || exchange.permissions & 2 == 0)
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard urls.count == 1, !exchange.busy, exchange.permissions & 2 != 0 else { return false }
+                    exchange.sendFile(urls[0])
+                    return true
+                }
+            Text("单个普通文件，最大 512 MB。对方确认后开始。").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text(exchange.status).lineLimit(2)
+                Spacer()
+                if exchange.busy { Button("取消") { exchange.cancel() } }
+            }
+        }
+    }
+}
+
+struct MacOptions: View {
+    @ObservedObject var host: Host
+    private func flag(_ bit: UInt8) -> Binding<Bool> {
+        Binding(get: { host.macAccess & bit != 0 }, set: { enabled in
+            if enabled { host.macAccess |= bit } else { host.macAccess &= ~bit }
+        })
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("允许已配对的 Mac", systemImage: "desktopcomputer").font(.headline).foregroundStyle(accent)
+            Text(host.viewerIP).monospacedDigit()
+            Toggle("发送和取回剪贴板文字及图片", isOn: flag(1))
+            Toggle("双向传输文件", isOn: flag(2))
+            Toggle("请求整台 Mac 的系统声音", isOn: flag(4))
+            Text("含其他应用和通知，不采集麦克风。仅免码连接可用，停止共享后权限关闭。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if host.macAccess & 2 != 0 {
+                Divider()
+                FileTools(exchange: host.server.macExchange)
+            }
+        }.padding(18).frame(width: 315, alignment: .leading).background(Color(red: 0.035,green: 0.082,blue: 0.098)).preferredColorScheme(.dark)
+    }
+}
+
+private struct ExchangeTools: View {
+    @ObservedObject var exchange: MacExchange
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("剪贴板与文件").font(.headline).foregroundStyle(accent)
+            HStack {
+                Button("发送本机剪贴板") { exchange.push() }
+                Button("取回远程剪贴板") { exchange.pull() }
+            }.disabled(exchange.permissions & 1 == 0 || exchange.busy)
+            Text("手动传送文字或图片，最大 8 MB。⌘C 和 ⌘V 在远程桌面内使用。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            FileTools(exchange: exchange)
+            if exchange.permissions & 3 != 3 {
+                Text("灰色项目需在主机「Mac 权限与文件」中允许，并使用免码连接。")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(18).frame(width: 325).preferredColorScheme(.dark)
+    }
+}
+
+private struct SourceChooser: View {
+    @ObservedObject var link: ViewerLink
+    @Environment(\.dismiss) var dismiss
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("屏幕与窗口").font(.headline)
+                Spacer()
+                Button("刷新") { link.listSources() }
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(link.sources, id: \.self) { item in
+                        Button {
+                            link.select(item)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Image(systemName: item.kind == 2 ? "macwindow" : "display")
+                                Text(item.title).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                if item == link.source && link.ready { Image(systemName: "checkmark").foregroundStyle(accent) }
+                            }.padding(6).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(item.title)
+                    }
+                }
+            }
+        }.padding(16).frame(width: 355, height: 310).preferredColorScheme(.dark)
+            .onAppear { link.listSources() }
+    }
+}
+
 private struct ViewerSession: View {
     @ObservedObject var link: ViewerLink
     @State private var adjusting = false
+    @State private var selecting = false
+    @State private var sharing = false
+
+    private func shortcut(_ title: String, _ key: UInt8, _ flags: UInt8 = 1) -> some View {
+        Button(title) { link.input([13,key,flags]) }
+    }
+    private var tools: some View {
+        HStack(spacing: 9) {
+            Button { selecting.toggle() } label: {
+                Label(link.source.title, systemImage: "display").lineLimit(1).truncationMode(.middle)
+            }.disabled(!link.modern).popover(isPresented: $selecting) { SourceChooser(link: link) }
+            Spacer(minLength: 0)
+            Picker("输入法", selection: $link.remoteInput) {
+                Text("本机输入").tag(false)
+                Text("远程输入").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 160)
+                .help("本机输入发送选好的文字，远程输入把按键交给主机输入法")
+            Menu("快捷键") {
+                if link.canSwitchApps {
+                    Toggle("⌘Tab 切换远程应用", isOn: $link.routeCommandTab)
+                    Text("也可用 ⌥Tab，按住 ⇧ 反向切换")
+                    Divider()
+                }
+                shortcut("⌃ 空格　切换输入法", 49, 4)
+                shortcut("⌘ 空格　聚焦搜索", 49)
+                shortcut("⌘ Tab　切换应用", 48).disabled(link.source.kind == 2)
+                shortcut("⌘ \u{0060}　切换窗口", 50)
+                shortcut("⌃ ↑　调度中心", 126, 4)
+                shortcut("⌃ ←　上一个桌面", 123, 4)
+                shortcut("⌃ →　下一个桌面", 124, 4)
+                shortcut("⌃ ⌘ F　全屏", 3, 5)
+                Divider()
+                shortcut("⌘ M　最小化", 46)
+                shortcut("⌘ H　隐藏", 4)
+                shortcut("⌘ W　关闭窗口", 13)
+                shortcut("⌘ Q　退出应用", 12)
+                shortcut("⌥ ⌘ Esc　强制退出窗口", 53, 3)
+            }.fixedSize().disabled(!link.ready)
+            Button("传输") { sharing.toggle() }
+                .popover(isPresented: $sharing) { ExchangeTools(exchange: link.exchange) }
+                .disabled(!link.modern)
+            Button { link.toggleSound() } label: {
+                Image(systemName: link.sound ? "speaker.wave.2.fill" : "speaker.slash")
+                    .foregroundStyle(link.sound ? accent : .secondary)
+            }.help(link.permissions & 4 == 0 ? "免码连接后，在主机的 Mac 权限与文件中允许声音" : "播放整台主机的声音，含通知")
+                .disabled(!link.ready || link.permissions & 4 == 0)
+        }.padding(.horizontal, 14).frame(height: 42)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            CanvasView(link: link).frame(maxWidth: .infinity,maxHeight: .infinity).background(.black)
+            tools
+            ZStack {
+                if link.ready { CanvasView(link: link) }
+                if !link.ready || !link.message.isEmpty {
+                    Text(link.message.isEmpty ? "等待首帧…" : link.message)
+                        .padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        .frame(maxHeight: .infinity, alignment: link.ready ? .top : .center).padding(10)
+                        .allowsHitTesting(false)
+                }
+            }.frame(maxWidth: .infinity,maxHeight: .infinity).background(.black)
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard link.ready, urls.count == 1 else { return false }
+                    sharing = true
+                    guard link.permissions & 2 != 0, !link.exchange.busy else { return false }
+                    link.exchange.sendFile(urls[0])
+                    return true
+                }
             HStack(spacing: 12) {
                 Image(systemName: link.paired ? "checkmark.shield.fill" : "lock.fill").foregroundStyle(accent)
                 Text(link.stats).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
-                Button("\(link.applied?.mbps ?? link.quality.mbps) Mbps ▾") { adjusting.toggle() }
-                    .popover(isPresented: $adjusting) { StreamChooser(link: link).padding(18).frame(width: 385).preferredColorScheme(.dark) }
+                Picker("画质", selection: Binding(get: { link.automatic }, set: { link.changeMode(automatic: $0) })) {
+                    Text("自动").tag(true)
+                    Text("固定").tag(false)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 110).disabled(!link.modern)
+                Button("\(link.applied?.mbps ?? 10) Mbps · \(link.applied?.fps ?? 45) fps ▾") { adjusting.toggle() }
+                    .help("发送和帧率上限。左侧显示实际接收值。")
+                    .popover(isPresented: $adjusting) { StreamChooser(link: link).padding(18).frame(width: 418).preferredColorScheme(.dark) }
                 Button("断开") { link.close() }
             }.padding(.horizontal,14).frame(height: 42)
         }.background(Color(red: 0.035,green: 0.082,blue: 0.098)).preferredColorScheme(.dark)

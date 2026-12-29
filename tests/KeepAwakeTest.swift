@@ -8,6 +8,7 @@ func CGPreflightScreenCaptureAccess() -> Bool { captureChecks += 1; return scree
 func AXIsProcessTrusted() -> Bool { controlGranted }
 
 final class Server {
+    var macAccess: UInt8 = 0
     var macPeer = ""
     var macTrusted = false
     var phoneConnected = false

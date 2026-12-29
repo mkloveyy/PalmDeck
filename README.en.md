@@ -1,6 +1,6 @@
 # PalmDeck
 
-[简体中文](README.md) · [Release v0.6.0](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.6.0) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.6.0/PalmDeck-0.6.0-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.6.0/PalmDeck-0.5.8.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.6.0/SHA256SUMS)
+[简体中文](README.md) · [Release v0.7.0](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.0) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.0/PalmDeck-0.7.0-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.0/PalmDeck-0.5.8.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.0/SHA256SUMS)
 
 Control your Mac over Tailscale from another Mac, an Android phone, or both at once. In landscape, the whole screen works as a trackpad. In portrait, you can see the desktop above your fingers. Sitting in front of your Mac? Tap the mode button to turn off the video and use just the trackpad.
 
@@ -10,17 +10,28 @@ Control your Mac over Tailscale from another Mac, an Android phone, or both at o
 
 ## Connect from another Mac
 
-Use the same universal 0.6.0 ZIP on both Macs running macOS 14 or later. Unzip it and move `PalmDeck.app` to `~/Applications`. This build is locally signed and has not been notarized by Apple. Check the applicable policy on managed devices.
+Use the same universal 0.7.0 ZIP on both Macs running macOS 14 or later. Unzip it and move `PalmDeck.app` to `~/Applications`. This build is locally signed and has not been notarized by Apple. Check the applicable policy on managed devices.
 
-1. On the host, choose **共享此 Mac**. Enter the viewer’s Tailscale IPv4 address under **允许连接的另一台 Mac**. Keep your phone address or leave it blank. Leave input-only mode off. Grant Screen Recording and Accessibility on the host, then click **开启连接**.
-2. On the viewer, choose **连接另一台 Mac**. Check the local and host Tailscale addresses. Enter the host’s current eight-digit code. Select **记住此 Mac** only on a trusted device and click **连接主机**. A remembered viewer can reconnect with an empty code field. The viewer needs neither screen capture nor Accessibility permission.
-3. Start with the 7 Mbps office preset. For congested links, switch to 4 Mbps in the session bar to keep the same 2560 px long-edge limit at a lower frame rate. Adjust the limit between 1 and 10 Mbps. The bar shows codec, fps, receive rate, round-trip time and bytes received.
+1. On the host, choose **共享此 Mac**. Enter the viewer’s Tailscale IPv4 address under **另一台 Mac · 可选**. Keep your phone address or leave it blank. Leave input-only mode off. Grant Screen Recording and Accessibility on the host, then click **开启连接**.
+2. On the viewer, choose **连接另一台 Mac**. Check the local and host Tailscale addresses. Enter the host’s current eight-digit code. Select **记住此 Mac** only on a trusted device and click **连接主机**. A remembered viewer can reconnect with an empty code field. Basic viewing and control require no screen capture or Accessibility permission on the viewer.
+3. Start with automatic quality. For congested links, select the fixed 4 Mbps preset to keep the 2560 px long-edge limit at a lower frame rate. The bar shows codec, fps, receive rate, round-trip time and bytes received.
 
-The viewer shows the main display. Window selection, audio and clipboard transfers remain phone features. The two clients share the pointer and keyboard focus. While one drags, the other’s input is paused. The limit applies to the Mac session only. Phone traffic, network overhead and retransmissions are separate.
+The two clients share the pointer and keyboard focus. While one drags, the other’s input is paused. The limit applies to the Mac session only. Phone traffic, network overhead and retransmissions are separate.
+
+### Mac 0.7.0 session controls
+
+Use 0.7.0 on both Macs for the new controls. Keep the app data, Keychain entries and Tailscale addresses. Leave the code blank for a remembered Mac. Android 0.5.8 stays compatible. Mixed Mac versions retain basic 0.6.0 controls.
+
+- Pick a display or window, compose text locally or send keys to the host input method. Use the shortcut menu for system key combinations.
+- Switch between automatic and fixed limits in the session bar. Automatic starts at 10 Mbps and 45 fps. Sustained updates with timely acknowledgments can raise the limits to 12 Mbps and 60 fps. Manual settings cover 1–12 Mbps and up to 60 fps. Actual rates appear on the left.
+- With the desktop focused, hold Option and press Tab to cycle remote apps. Add Shift to go back, release to confirm or press Esc to cancel. Optional Command-Tab routing in the shortcut menu requires viewer Accessibility access and only runs while the desktop has focus. In single-window mode use the source list instead.
+- Paired sessions retry up to eight times. If the original window is missing, select another source.
+- On the host, open **Mac 权限与文件** after starting sharing. Grant clipboard, files and system audio separately. These permissions default to off, require key-based reconnection and reset when sharing stops. The speaker button plays system-wide sound, including other apps and notifications even in window mode.
+- Use **传输** to send or fetch text or images up to 8 MiB, replacing the receiving clipboard. ⌘C and ⌘V stay within the remote desktop. Drop one regular file up to 512 MiB on the sending PalmDeck window or use the file picker. The recipient has 60 seconds to choose a new destination. Interrupted transfers must be restarted.
 
 ## Android features
 
-**Use Mac 0.6.0 with Android 0.5.8.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
+**Use Mac 0.7.0 with Android 0.5.8.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
 
 You can still connect to a 0.4.x device using JPEG. Keep your existing signing keys, addresses and app data to preserve pairings.
 
@@ -109,7 +120,7 @@ Tap **•••** on the phone while viewing the Mac.
 
 **Is zooming the same as sharing one window?** **放大窗口** magnifies part of the current picture on your phone. To capture a single window, use **窗口与显示器**. If another window blocks clicks, bring the target window to the front on your Mac.
 
-**What has been tested?** Android 0.5.8 passed 60 Android 15 Robolectric tests. Mac 0.6.0 passed loopback tests with simulated simultaneous clients and synthetic H.264 frames on Apple silicon. A physical two-Mac and phone session and Intel hardware remain untested.
+**What has been tested?** Android 0.5.8 passed 60 Android 15 Robolectric tests. Mac 0.7.0 passed loopback tests with simulated simultaneous clients and synthetic H.264 frames on Apple silicon. A physical two-Mac and phone session and Intel hardware remain untested.
 
 [Report an installation, keyboard or connection issue](https://github.com/mkloveyy/PalmDeck/issues/new/choose). Leave out IP addresses, pairing codes, keys and private screen content. [Report security vulnerabilities privately](https://github.com/mkloveyy/PalmDeck/security/advisories/new).
 
@@ -139,7 +150,7 @@ On a Mac, install Xcode Command Line Tools, JDK 21 and Gradle (tested with 9.2.1
 ./build.sh --init-key  # First build only. Use ./build.sh for subsequent builds.
 ./build-mac.sh         # Build and sign the universal Mac app.
 ./tests/run.sh         # Download test dependencies on the first run.
-./package.sh           # Write both packages and SHA256SUMS to build/release/0.6.0/.
+./package.sh           # Write both packages and SHA256SUMS to build/release/0.7.0/.
 ```
 
 Back up `.tools/signing/` privately. Android requires [the same signing key](https://developer.android.com/studio/publish/app-signing) for in-place updates. An APK signed with your own key cannot replace the release APK.
