@@ -36,6 +36,14 @@ Modified clicks and clipboard sync require 0.7.3 or later on both Macs. Only the
 - **Automatic clipboard sync** requires **允许自动双向同步剪贴板** on the host. Viewer 0.7.4 enables sync on code-free connections unless you turned it off under **传输 → 自动双向同步剪贴板**. Viewer 0.7.3 requires manual opt-in. Select **本次暂停剪贴板同步** before connecting to pause sync for this session, including automatic retries. While **同步中** is visible, newly copied text and images up to 8 MiB replace the other clipboard, even in the background. Existing items, files and items marked as concealed or transient are skipped. **Passwords in plain text may still sync.** Either side can disable sync. It pauses on disconnect and resumes for the same authorized pair. Revoking pairing clears the host permission.
 - Use **传输** to send or fetch text or images up to 8 MiB, replacing the receiving clipboard. ⌘C and ⌘V stay within the remote desktop. Drop one regular file up to 512 MiB on the sending PalmDeck window or use the file picker. The recipient has 60 seconds to choose a new destination. Interrupted transfers must be restarted.
 
+### Black out the host display (Mac host 0.7.8 preview)
+
+Once every connected device has reconnected without a code and started video, open PalmDeck on the host through the remote desktop. Select **本机黑屏** next to **实时统计**. Switch from a single window to a display first so you can see the host panel. This option starts off each time.
+
+- **退出并锁屏**, the last viewer disconnecting, or a display layout change requests a macOS screen lock. Pressing Esc on the physical keyboard also stops sharing. Start sharing again on the host before reconnecting.
+- The software overlay leaves local input enabled. System windows and the desktop during unlock can remain visible. Turn the overlay on again after unlocking. Try it near the host first.
+- If a lock cannot be confirmed within three seconds the overlay closes to restore local access. A crash can also expose the desktop. Confirm that macOS has locked before leaving the computer unattended.
+
 ## Android features
 
 **Use Mac 0.7.7 with Android 0.5.8.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.

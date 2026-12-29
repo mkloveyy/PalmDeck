@@ -5,7 +5,7 @@ if [[ -n ${JAVA_HOME:-} ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
 mkdir -p build/test build/swift-cache
 sed '/^struct HostView:/,$d' mac/App.swift > build/test/Host.swift
 swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
-  build/test/Host.swift tests/KeepAwakeTest.swift -o build/test/KeepAwakeTest
+  mac/PrivacyCurtain.swift build/test/Host.swift tests/KeepAwakeTest.swift -o build/test/KeepAwakeTest
 build/test/KeepAwakeTest
 swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
   mac/{Desktop,Sources,VideoEncoder,EditorHit}.swift tests/CaptureSourceTest.swift -o build/test/CaptureSourceTest
