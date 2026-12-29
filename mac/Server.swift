@@ -11,20 +11,167 @@ private func bytes(_ n: Int) -> [UInt8] {
 }
 
 final class Server {
-    private let desktop = Desktop()
     private var listener: NWListener?
-    private var client: NWConnection?
-    private var active = false
+    private let local: String, peer: String
+    private let port: UInt16
+    private var phoneAddress: IPv4Address?
+    private var viewerAddress: IPv4Address?
+    private let phone: PeerSession
+    private let viewer: PeerSession
     private var pin = ""
+    var status: ((String, String?, Bool) -> Void)?
+    var running: Bool { listener != nil }
+    var phoneConnected: Bool { phone.active }
+    var macConnected: Bool { viewer.active }
+    var macPeer: String {
+        get { viewer.macPeer }
+        set { viewer.macPeer = newValue }
+    }
+    var trusted: Bool { phone.trusted }
+    var macTrusted: Bool { viewer.macTrusted }
+    var preferenceDevice: Data? { phone.preferenceDevice }
+    var inputOnly = false { didSet { phone.inputOnly = inputOnly; viewer.inputOnly = inputOnly } }
+    var allowSystemSound = false { didSet { phone.allowSystemSound = allowSystemSound } }
+    var allowClipboard = false { didSet { phone.allowClipboard = allowClipboard } }
+
+    init(local: String = "", peer: String = "", port: UInt16 = 48271, defaults: UserDefaults = .standard) {
+        self.local = local
+        self.peer = peer
+        self.port = port
+        phone = PeerSession(defaults: defaults, fromMac: false)
+        viewer = PeerSession(defaults: defaults, fromMac: true)
+        phone.other = viewer
+        viewer.other = phone
+        for session in [phone, viewer] {
+            session.changed = { [weak self] rotate in
+                guard let self, self.running else { return }
+                if rotate { self.rotateCode() }
+                self.report()
+            }
+        }
+    }
+
+    func start(local: String? = nil, peer: String? = nil) {
+        guard !running else { return }
+        phoneAddress = IPv4Address(peer ?? self.peer)
+        viewerAddress = IPv4Address(macPeer)
+        guard let address = IPv4Address(local ?? self.local),
+              phoneAddress != nil || viewerAddress != nil, phoneAddress != viewerAddress else {
+            stop("请检查两台设备的 Tailscale IPv4 地址。")
+            return
+        }
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let params = NWParameters(tls: nil, tcp: tcp)
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(address), port: .init(rawValue: port)!)
+        params.allowLocalEndpointReuse = true
+        do {
+            let l = try NWListener(using: params)
+            listener = l
+            l.stateUpdateHandler = { [weak self, weak l] state in
+                guard let self, let l, self.listener === l else { return }
+                switch state {
+                case .ready: self.rotateCode(); self.report()
+                case .failed(let err), .waiting(let err):
+                    self.stop("请检查 Tailscale 连接和端口。\(err.localizedDescription)", phoneReason: nil)
+                default: break
+                }
+            }
+            l.newConnectionHandler = { [weak self, weak l] c in
+                guard let self, let l, self.listener === l,
+                      case let .hostPort(.ipv4(address), _) = c.endpoint else {
+                    c.cancel()
+                    return
+                }
+                self.accept(c, from: address)
+            }
+            l.start(queue: .main)
+        } catch { stop("无法启动，请检查 Tailscale 是否在线。") }
+    }
+
+    // 共用原监听地址。按来源分配独立的认证、采集、发送和输入状态。
+    func accept(_ connection: NWConnection, from address: IPv4Address) {
+        guard running, !pin.isEmpty else { connection.cancel(); return }
+        if address == phoneAddress { phone.connect(connection) }
+        else if address == viewerAddress { viewer.connect(connection) }
+        else { connection.cancel() }
+    }
+
+    private func rotateCode() {
+        pin = String(format: "%08d", Int.random(in: 0...99999999))
+        phone.pin = pin
+        viewer.pin = pin
+    }
+
+    private func report() {
+        let sessions = [phone,viewer].filter { $0.active }
+        let waiting = (phoneAddress != nil && !phone.active && !phone.blocked) ||
+                      (viewerAddress != nil && !viewer.active && !viewer.blocked)
+        if sessions.isEmpty && !waiting { stop("验证失败 5 次，请重新开启连接。"); return }
+        let message: String
+        if phone.blocked || viewer.blocked {
+            message = (phone.blocked ? "手机" : "Mac") + "验证失败 5 次，需重新开启共享才能重试。"
+        } else if sessions.isEmpty {
+            message = "在允许的设备上输入配对码。已配对设备可免码重连。"
+        } else {
+            message = sessions.map { $0.summary }.joined(separator: "  ·  ")
+        }
+        status?(message, waiting ? pin : nil, !sessions.isEmpty)
+    }
+
+    func forgetMac() {
+        viewer.forgetMac()
+        if running { rotateCode(); report() }
+    }
+
+    func forget() {
+        phone.forget()
+        if running && viewerAddress != nil { rotateCode(); report() }
+        else { stop("手机免码授权已取消，共享已停止。") }
+    }
+
+    func stop(_ message: String = "已停止共享", phoneReason: String? = "Mac 已停止共享。") {
+        listener?.cancel()
+        listener = nil
+        phone.stop(phoneReason)
+        viewer.stop(nil)
+        pin = ""
+        status?(message, nil, false)
+    }
+}
+
+private final class PeerSession {
+    weak var other: PeerSession?
+    var changed: ((Bool) -> Void)?
+    var blocked: Bool { attempts >= 5 }
+    private let desktop = Desktop()
+    private var client: NWConnection?
+    private(set) var active = false
+    var pin = ""
     private var attempts = 0
     private let defaults: UserDefaults
     private let trustKey = "trustedXiaomiPublicKey"
+    private let macKey = "trustedViewerPublicKey"
+    var macPeer = ""
+    let fromMac: Bool
+    private var pacer: MacPacer?
+    var macTrusted: Bool { viewerKey != nil }
+    private var viewerKey: P256.Signing.PublicKey? {
+        guard let der = defaults.data(forKey: macKey), !macPeer.isEmpty,
+              defaults.string(forKey: "trustedViewerIP") == macPeer else { return nil }
+        return try? P256.Signing.PublicKey(derRepresentation: der)
+    }
+    func forgetMac() {
+        defaults.removeObject(forKey: macKey)
+        defaults.removeObject(forKey: "trustedViewerIP")
+        disconnect()
+    }
     private var phoneKey: P256.Signing.PublicKey?
     private var canRegister = false
     var trusted: Bool { phoneKey != nil }
     // 临时配对码不能继承另一台手机的偏好。重新登记同一公钥也要等免码验证通过。
     private var temporarySession = false
-    var preferenceDevice: Data? { temporarySession ? nil : phoneKey?.derRepresentation }
+    var preferenceDevice: Data? { (fromMac || temporarySession) ? nil : phoneKey?.derRepresentation }
     private var lastReceived = Date()
     private var heartbeat: Timer?
     private var sentFrames: [TimeInterval] = []
@@ -34,10 +181,6 @@ final class Server {
     private var lastButton = 0
     private var focusCheck: DispatchWorkItem?
     private var lastFocus = false
-    private let local: String, peer: String
-    private let port: UInt16
-    var status: ((String, String?, Bool) -> Void)?
-    var running: Bool { listener != nil }
     var inputOnly = false
     var allowSystemSound = false {
         didSet { if !allowSystemSound && sound != nil { setSound(false) } }
@@ -60,15 +203,12 @@ final class Server {
     private enum FrameGate { case open, waitingForFrame, waitingForAck }
     private var frameGate = FrameGate.open
     private var sourceLost = false
-    private var canInput: Bool { !waitingForSource && !switching && frameGate == .open && !sourceLost }
+    private var canInput: Bool { other?.lastButton == 0 && (!fromMac || (video && sentCodec != nil)) && !waitingForSource && !switching && frameGate == .open && !sourceLost }
 
-    init(local: String = "", peer: String = "", port: UInt16 = 48271,
-         defaults: UserDefaults = .standard) {
-        self.local = local
-        self.peer = peer
-        self.port = port
+    init(defaults: UserDefaults, fromMac: Bool) {
+        self.fromMac = fromMac
         self.defaults = defaults
-        if let der = defaults.data(forKey: trustKey) {
+        if !fromMac, let der = defaults.data(forKey: trustKey) {
             phoneKey = try? P256.Signing.PublicKey(derRepresentation: der)
         }
     }
@@ -76,54 +216,11 @@ final class Server {
     func forget() {
         defaults.removeObject(forKey: trustKey)
         phoneKey = nil
-        stop("手机免码授权已取消，共享已停止。", phoneReason: "Mac 已撤销免码授权，下次连接请使用配对码。")
+        stop("Mac 已撤销免码授权，下次连接请使用配对码。")
     }
 
-    func start(local: String? = nil, peer: String? = nil) {
-        guard !running else { return }
-        guard let address = IPv4Address(local ?? self.local),
-              let phone = IPv4Address(peer ?? self.peer) else {
-            stop("请检查两台设备的 Tailscale IPv4 地址。")
-            return
-        }
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        let params = NWParameters(tls: nil, tcp: tcp)
-        params.requiredLocalEndpoint = .hostPort(host: .ipv4(address), port: .init(rawValue: port)!)
-        params.allowLocalEndpointReuse = true
-        do {
-            let l = try NWListener(using: params)
-            listener = l
-            l.stateUpdateHandler = { [weak self, weak l] state in
-                guard let self, let l, self.listener === l else { return }
-                switch state {
-                case .ready: self.waitForPhone()
-                case .failed(let err), .waiting(let err):
-                    self.stop("请检查 Tailscale 连接和端口。\(err.localizedDescription)", phoneReason: nil)
-                default: break
-                }
-            }
-            l.newConnectionHandler = { [weak self, weak l] c in
-                guard let self, let l, self.listener === l,
-                      self.client == nil,
-                      case let .hostPort(.ipv4(address), _) = c.endpoint,
-                      address.rawValue == phone.rawValue else {
-                    c.cancel()
-                    return
-                }
-                self.connect(c)
-            }
-            l.start(queue: .main)
-        } catch { stop("无法启动，请检查 Tailscale 是否在线。") }
-    }
-
-    private func waitForPhone() {
-        attempts = 0
-        pin = String(format: "%08d", Int.random(in: 0...99999999))
-        status?(trusted ? "在已授权的手机上直接连接，或使用配对码。" : "在手机上输入配对码。", pin, false)
-    }
-
-    private func connect(_ c: NWConnection) {
+    func connect(_ c: NWConnection) {
+        guard client == nil, !blocked else { c.cancel(); return }
         client = c
         c.stateUpdateHandler = { [weak self, weak c] state in
             guard let self, let c, self.client === c else { return }
@@ -141,8 +238,9 @@ final class Server {
 
     private func authenticate(_ hello: [UInt8]) {
         let waitForSource = hello == Array("PDR200000000".utf8)
-        if waitForSource || hello == Array("PDR100000000".utf8) {
-            guard let key = phoneKey else { reject(countFailure: false); return }
+        let resume = fromMac ? hello == Array("PDM200000000".utf8) : (waitForSource || hello == Array("PDR100000000".utf8))
+        if resume {
+            guard let key = fromMac ? viewerKey : phoneKey else { reject(countFailure: false); return }
             var challenge = [UInt8](repeating: 0, count: 32)
             guard SecRandomCopyBytes(kSecRandomDefault, 32, &challenge) == errSecSuccess else {
                 disconnect()
@@ -163,7 +261,7 @@ final class Server {
             }
             return
         }
-        guard hello == Array(("PD01" + pin).utf8) else { reject(); return }
+        guard hello == Array(((fromMac ? "PDM1" : "PD01") + pin).utf8) else { reject(); return }
         accept(pairedByCode: true)
     }
 
@@ -178,7 +276,8 @@ final class Server {
         temporarySession = pairedByCode && trusted
         waitingForSource = waitForSource
         canRegister = pairedByCode
-        pin = ""
+        attempts = 0
+        if pairedByCode { changed?(true) }
         lastReceived = Date()
         let (x, y) = desktop.cursor()
         send(Data([1] + bytes(Int(x * 65535)) + bytes(Int(y * 65535))))
@@ -187,7 +286,13 @@ final class Server {
             if Date().timeIntervalSince(self.lastReceived) > 15 { self.disconnect() }
             else { self.send(Data([3])) }
         }
-        if inputOnly || waitForSource {
+        if fromMac {
+            extended = true
+            features = true
+            h264 = true
+            if inputOnly { send(Data([17, 1])) { self.disconnect() }; return }
+            reportSession()
+        } else if inputOnly || waitForSource {
             reportSession()
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self, weak c = client] in
                 guard let self, let c, self.client === c, !self.extended else { return }
@@ -203,11 +308,18 @@ final class Server {
             return
         }
         canRegister = false
+        if fromMac {
+            defaults.set(key.derRepresentation, forKey: macKey)
+            defaults.set(macPeer, forKey: "trustedViewerIP")
+            send(Data([7, 1]))
+            reportSession()
+            return
+        }
         if key.derRepresentation != phoneKey?.derRepresentation { temporarySession = false }
         defaults.set(key.derRepresentation, forKey: trustKey)
         phoneKey = key
         send(Data([7, 1]))
-        status?("已记住这台手机，开启共享时可免码重连。", nil, true)
+        reportSession()
     }
 
     private func sendWindow() {
@@ -229,6 +341,7 @@ final class Server {
     }
 
     private func send(_ data: Data, done: (() -> Void)? = nil) {
+        if let pacer { pacer.enqueue(data, done); return }
         client?.send(content: data, completion: .contentProcessed { [weak self, weak c = client] error in
             guard let self, let c, self.client === c else { return }
             if error != nil { self.disconnect() }
@@ -238,10 +351,12 @@ final class Server {
 
     private func next() {
         read(1) { tag in
-            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7]
+            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7, 4]
             let kind = Int(tag[0])
             guard sizes.indices.contains(kind), kind != 0, kind <= 10 || self.extended,
-                  kind <= 17 || self.features else {
+                  kind <= 17 || self.features,
+                  kind != 21 || self.fromMac,
+                  !self.fromMac || [1,2,3,4,7,9,13,15,18,21].contains(kind) else {
                 self.disconnect(); return
             }
             if sizes[kind] == 0 {
@@ -262,14 +377,28 @@ final class Server {
             self.read(sizes[kind]) { body in
                 func number(_ i: Int) -> Int { Int(body[i]) * 256 + Int(body[i+1]) }
                 switch kind {
+                case 21:
+                    guard let settings = MacStream(Int(body[0]), Int(body[1]), number(2)) else {
+                        self.disconnect(); return
+                    }
+                    if self.pacer == nil, let client = self.client {
+                        self.pacer = MacPacer(client, mbps: settings.mbps) { [weak self, weak client] in
+                            if let self, let client, self.client === client { self.disconnect() }
+                        }
+                    }
+                    self.pacer?.mbps = settings.mbps
+                    self.desktop.macStream = settings
+                    self.send(Data([24] + body))
+                    if self.video { self.configureVideo() }
+                    else if !self.inputOnly { self.setVideo(true) }
                 case 1, 20:
                     guard self.canInput else { break }
                     let mask = Int(body[4])
                     guard mask <= 2 else { self.disconnect(); return }
                     let click = self.lastButton == 1 && mask == 0
-                    let hit = click && self.features && self.video ? self.desktop.editorHit() : nil
+                    let hit = click && !self.fromMac && self.features && self.video ? self.desktop.editorHit() : nil
                     self.desktop.pointer(x: Double(number(0))/65535, y: Double(number(2))/65535, buttons: mask)
-                    if click { self.checkFocus(hit, click: kind == 20 ? number(5) : 0) }
+                    if click && !self.fromMac { self.checkFocus(hit, click: kind == 20 ? number(5) : 0) }
                     self.lastButton = mask
                 case 2:
                     guard self.canInput else { break }
@@ -283,6 +412,7 @@ final class Server {
                     }
                     return
                 case 4:
+                    if self.fromMac && body[0] > 127 { self.disconnect(); return }
                     if body[0] == 255 { self.send(Data([5, 1])) }
                     else if body[0] == 254 { self.setHD(true) }
                     else if body[0] == 253 && !self.extended {
@@ -369,9 +499,11 @@ final class Server {
         }
     }
 
-    private func reportSession() {
+    private func reportSession() { changed?(false) }
+
+    var summary: String {
         let state = waitingForSource ? "等待选择画面" : !video ? "仅键鼠" : sourceLost ? "请重新选择画面" : "正在共享画面" + (sentCodec.map { " · " + $0 } ?? "")
-        status?("手机已连接，" + state + (sound == nil ? "" : " · 正在发送系统声音"), nil, true)
+        return (fromMac ? "Mac · " : "手机 · ") + state + (sound == nil ? "" : " · 系统声音")
     }
 
     private func notice(_ message: String) {
@@ -595,8 +727,10 @@ final class Server {
     private func disconnect(finalPacket: Data? = nil) {
         let wasPaired = active
         let old = client
+        pacer = nil
+        desktop.macStream = nil
         client = nil
-        if let old, wasPaired, let finalPacket {
+        if let old, wasPaired, !fromMac, let finalPacket {
             // 立即解除控制，只有已脱离会话的旧连接负责送出最后一条消息。
             old.send(content: finalPacket, contentContext: .finalMessage,
                      completion: .contentProcessed { _ in old.cancel() })
@@ -634,18 +768,63 @@ final class Server {
         if wasPaired {
             desktop.stop()
             desktop.resetSource()
-            if running { waitForPhone() }
-        } else if running && attempts >= 5 {
-            stop("验证失败 5 次，请重新开启连接。")
         }
+        if wasPaired || blocked { changed?(false) }
     }
 
-    func stop(_ message: String = "已停止共享", phoneReason: String? = "Mac 已停止共享。") {
-        listener?.cancel()
-        listener = nil
-        if active, extended, let phoneReason { endSession(phoneReason) }
+    func stop(_ reason: String?) {
+        if active, extended, let reason { endSession(reason) }
         else { disconnect() }
+        attempts = 0
         pin = ""
-        status?(message, nil, false)
+    }
+}
+
+// A single FIFO for the Mac viewer. Control messages cannot split a video packet.
+// A stalled path earns no backlog credit. At most one 10 ms slice is outstanding.
+final class MacPacer {
+    private let connection: NWConnection
+    private let failed: () -> Void
+    var mbps: Int
+    private var pending: [(Data, (() -> Void)?)] = []
+    private var offset = 0
+    private var size = 0
+    private var deadline = 0.0
+
+    init(_ connection: NWConnection, mbps: Int, failed: @escaping () -> Void) {
+        self.connection = connection
+        self.mbps = mbps
+        self.failed = failed
+    }
+
+    func enqueue(_ data: Data, _ done: (() -> Void)?) {
+        guard pending.count < 128, size + data.count < 13 * 1024 * 1024 else { failed(); return }
+        pending.append((data,done))
+        size += data.count
+        if pending.count == 1 { pump() }
+    }
+
+    private func pump() {
+        guard let (data,done) = pending.first else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if deadline > now {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (deadline - now)) { [weak self] in self?.pump() }
+            return
+        }
+        let n = min(data.count - offset, mbps * 1250)
+        deadline = max(now - 0.002, deadline) + Double(n) / Double(mbps * 125000)
+        let slice = data.subdata(in: offset..<(offset + n))
+        offset += n
+        connection.send(content: slice, completion: .contentProcessed { [weak self] err in
+            guard let self else { return }
+            if err != nil { self.failed(); return }
+            if self.offset == data.count {
+                self.size -= data.count
+                self.pending.removeFirst()
+                self.offset = 0
+                done?()
+            }
+            self.pump()
+        })
     }
 }

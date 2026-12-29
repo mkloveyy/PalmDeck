@@ -23,6 +23,22 @@ struct VideoAdaptation {
     }
 }
 
+struct MacStream: Equatable {
+    let mbps: Int
+    let fps: Int
+    let width: Int
+
+    init?(_ mbps: Int, _ fps: Int, _ width: Int) {
+        guard (1...10).contains(mbps), [15,20,24,30,45].contains(fps),
+              [1280,1600,1920,2560].contains(width) else { return nil }
+        self.mbps = mbps
+        self.fps = fps
+        self.width = width
+    }
+    static let office = MacStream(7,30,2560)!
+    var packet: [UInt8] { [21, UInt8(mbps), UInt8(fps), UInt8(width >> 8), UInt8(width & 255)] }
+}
+
 struct VideoProfile: Equatable {
     let hd: Bool
     let h264: Bool
@@ -31,9 +47,17 @@ struct VideoProfile: Equatable {
     let bitrate: Int
     let jpegQuality: Double
 
-    init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil, saver: Bool = false) {
+    init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil, saver: Bool = false, mac: MacStream? = nil) {
         self.hd = hd
         self.h264 = h264
+        if let mac {
+            longest = CGFloat(mac.width)
+            fps = Int32(h264 ? mac.fps : min(12, mac.fps))
+            // Leave headroom for keyframes and control packets under the paced transport limit.
+            bitrate = mac.mbps * 900_000
+            jpegQuality = 0.72
+            return
+        }
         if saver {
             // 先降帧率，给每一帧文字留足像素和码率。
             longest = h264 ? 1920 : 1600

@@ -36,6 +36,8 @@ final class SystemSound {
 }
 
 final class Desktop {
+    static var testAVC: Data?
+    var macStream: MacStream?
     private var frame: ((Data) -> Void)?
     private var avc: ((Data, Int, Int, Bool) -> Bool)?
     private var pending = false
@@ -47,11 +49,20 @@ final class Desktop {
         frame = onFrame
         if waitForSource { events.append("prepare"); return }
         events.append("start")
+        if macStream != nil && Self.testAVC != nil { return }
         onFrame(picture)
         onFrame(picture)
     }
     func setHD(_ enabled: Bool, completion: @escaping (Bool) -> Void) { completion(enabled) }
     func configureVideo(h264: Bool, adaptive: Bool, saver: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {
+        if macStream != nil {
+            if !h264 { frame?(picture + Data(count: max(0,250000 - picture.count))) }
+            else if let packet = Self.testAVC, avc == nil {
+                avc = onH264
+                precondition(onH264(packet,640,360,true))
+            }
+            return
+        }
         if h264 && avc == nil {
             // 两个未确认帧占满发送窗口，第三个帧等 ACK 才重试。
             guard adaptive, onH264(key,1920,1080,true), onH264(delta,1920,1080,false),

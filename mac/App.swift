@@ -12,12 +12,26 @@ final class Host: ObservableObject {
     private let defaults: UserDefaults
     @Published var macIP: String
     @Published var phoneIP: String
+    @Published var viewerIP: String {
+        didSet {
+            guard !active && !pendingWake else { return }
+            server.macPeer = viewerIP
+            viewerTrusted = server.macTrusted
+        }
+    }
+    @Published var viewerTrusted = false
+    func forgetViewer() {
+        server.forgetMac()
+        viewerTrusted = false
+        updateSharingState()
+    }
     @Published var capture = false
     @Published var control = false
     @Published var message = ""
     @Published var code: String?
     @Published var active = false
     @Published var connected = false
+    private var phoneConnected = false
     @Published var trusted = false
     private var preferenceDevice: Data?
     @Published var inputOnly = false {
@@ -38,7 +52,7 @@ final class Host: ObservableObject {
         didSet {
             if keepAwake && active && activity == nil {
                 activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
-                        reason: "等待已配对的手机远程连接")
+                        reason: "等待已配对的设备远程连接")
             } else if !keepAwake, let activity {
                 ProcessInfo.processInfo.endActivity(activity)
                 self.activity = nil
@@ -55,13 +69,18 @@ final class Host: ObservableObject {
         let addresses = Self.localAddresses()
         macIP = defaults.string(forKey: "macIP") ?? (addresses.count == 1 ? addresses.first ?? "" : "")
         phoneIP = defaults.string(forKey: "phoneIP") ?? ""
+        viewerIP = defaults.string(forKey: "viewerIP") ?? ""
+        server.macPeer = viewerIP
+        viewerTrusted = server.macTrusted
         trusted = server.trusted
         loadPreferences()
         server.status = { [weak self] message, code, connected in
             guard let self else { return }
             self.message = message
             self.code = code
-            if self.connected && !connected && !self.canRemember { self.allowSystemSound = false }
+            let phone = self.viewerIP.isEmpty ? connected : self.server.phoneConnected
+            if self.phoneConnected && !phone && !self.canRemember { self.allowSystemSound = false }
+            self.phoneConnected = phone
             self.connected = connected
             self.updateSharingState()
         }
@@ -113,9 +132,13 @@ final class Host: ObservableObject {
     }
 
     var addressIssue: String? {
-        if macIP.isEmpty || phoneIP.isEmpty { return "请填写两台设备在 Tailscale 中显示的 IPv4 地址。" }
+        if macIP.isEmpty || (phoneIP.isEmpty && viewerIP.isEmpty) { return "请填写本机及至少一台控制设备的 Tailscale IPv4 地址。" }
+        if inputOnly && phoneIP.isEmpty { return "仅控制键鼠需要手机。连接另一台 Mac 时请开启画面共享。" }
         if !Self.validAddress(macIP) { return "请检查 Mac 的 Tailscale IPv4 地址。" }
-        if !Self.validAddress(phoneIP) { return "请检查手机的 Tailscale IPv4 地址。" }
+        if !viewerIP.isEmpty && (!Self.validAddress(viewerIP) || viewerIP == macIP || viewerIP == phoneIP) {
+            return "请填写另一台 Mac 的 Tailscale IPv4，三台设备的地址不能相同。"
+        }
+        if !phoneIP.isEmpty && !Self.validAddress(phoneIP) { return "请检查手机的 Tailscale IPv4 地址。" }
         return macIP == phoneIP ? "Mac 和手机的地址不能相同。" : nil
     }
 
@@ -125,7 +148,8 @@ final class Host: ObservableObject {
     var preventingSleep: Bool { activity != nil }
     var stateLabel: String {
         if pendingWake { return "等待恢复" }
-        if connected { return "已连接" }
+        if server.macConnected && server.phoneConnected { return "两端已连接" }
+        if connected { return server.macConnected ? "Mac 已连接" : "手机已连接" }
         if listening { return "等待连接" }
         return active ? "正在开启" : "未共享"
     }
@@ -133,14 +157,16 @@ final class Host: ObservableObject {
         if let addressIssue { return addressIssue }
         if !message.isEmpty { return message }
         if !canStart { return "在系统设置中允许所需权限。如未更新，请退出重开。" }
+        if !viewerIP.isEmpty { return "手机和另一台 Mac 可同时连接，共用鼠标和键盘。" }
         return trusted ? "开启后，已授权的手机可直接连接。" : "开启后，在手机上输入本次配对码。"
     }
 
     private func updateSharingState() {
-        let wasAvailable = active && trusted
+        let wasAvailable = active && (trusted || viewerTrusted)
         active = server.running
         trusted = server.trusted
-        let available = active && trusted
+        viewerTrusted = server.macTrusted
+        let available = active && (trusted || viewerTrusted)
         if available != wasAvailable { keepAwake = available }
         if preferenceDevice != server.preferenceDevice || !active { loadPreferences() }
     }
@@ -244,11 +270,13 @@ final class Host: ObservableObject {
         guard canStart else { return }
         defaults.set(macIP, forKey: "macIP")
         defaults.set(phoneIP, forKey: "phoneIP")
+        defaults.set(viewerIP, forKey: "viewerIP")
         start()
     }
 
     private func start() {
         message = "正在连接 Tailscale 网络…"
+        server.macPeer = viewerIP
         server.inputOnly = inputOnly
         server.allowSystemSound = allowSystemSound && !inputOnly
         server.allowClipboard = canRemember && allowClipboard
@@ -261,6 +289,8 @@ struct HostView: View {
     @ObservedObject var host: Host
     @ObservedObject var updates: MacUpdates
     @State private var inspecting = false
+    @State private var viewerMode = false
+    @StateObject private var viewer = ViewerController()
     @State private var showingUpdates = false
 
     private func address(_ title: String, _ value: Binding<String>) -> some View {
@@ -297,7 +327,24 @@ struct HostView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("角色", selection: $viewerMode) {
+                Text("共享此 Mac").tag(false)
+                Text("连接另一台 Mac").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
+                .disabled(host.active || host.pendingWake || viewer.link.busy)
+            if viewerMode {
+                ViewerSetup(host: host, controller: viewer, link: viewer.link)
+            } else {
+                hostControls
+            }
+        }
+        .padding(20).frame(width: 500).background(ink).preferredColorScheme(.dark)
+        .onAppear { host.observeLifecycle(); host.refresh() }
+    }
+
+    @ViewBuilder private var hostControls: some View {
+        Group {
             HStack(spacing: 7) {
                 Image(systemName: "cursorarrow.motionlines").font(.system(size: 24)).foregroundStyle(mint)
                 Text("PalmDeck").font(.system(size: 24, weight: .bold, design: .rounded))
@@ -312,7 +359,13 @@ struct HostView: View {
             }
             HStack(spacing: 12) {
                 address("Mac · Tailscale IPv4", $host.macIP)
-                address("手机 · Tailscale IPv4", $host.phoneIP)
+                address("手机 · 可选", $host.phoneIP)
+            }
+            HStack(alignment: .bottom) {
+                address("允许连接的另一台 Mac · Tailscale IPv4（可选）", $host.viewerIP)
+                if host.viewerTrusted {
+                    Button("撤销 Mac 授权") { host.forgetViewer() }.padding(.bottom, 6)
+                }
             }
             Toggle("仅控制键鼠，不采集屏幕和声音", isOn: $host.inputOnly)
                 .disabled(host.active || host.pendingWake)
@@ -321,14 +374,14 @@ struct HostView: View {
                 if host.active {
                     VStack(spacing: 12) {
                         if let pin = host.code, !pin.isEmpty {
-                            Text("一次性配对码").foregroundStyle(.secondary)
+                            Text(host.connected ? "另一台设备的一次性配对码" : "一次性配对码").foregroundStyle(.secondary)
                             Text(String(pin.prefix(4)) + " " + String(pin.suffix(4)))
                                 .font(.system(size: 36, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(mint)
                         } else {
-                            Image(systemName: "iphone.gen3.radiowaves.left.and.right")
+                            Image(systemName: host.server.macConnected ? "desktopcomputer" : "iphone.gen3.radiowaves.left.and.right")
                                 .font(.system(size: 34)).foregroundStyle(mint)
-                            Text(host.connected ? "手机可以控制此 Mac" : "正在准备连接…")
+                            Text(host.connected ? "已连接的设备可以控制此 Mac" : "正在准备连接…")
                         }
                     }
                 } else {
@@ -347,7 +400,7 @@ struct HostView: View {
                     Label("已记住手机，可免码连接", systemImage: "checkmark.shield.fill")
                         .foregroundStyle(mint)
                     Spacer()
-                    Button(host.active || host.pendingWake ? "取消授权并停止" : "取消授权") { host.forget() }
+                    Button((host.active && host.viewerIP.isEmpty) || host.pendingWake ? "取消授权并停止" : "撤销手机授权") { host.forget() }
                 }
                 Toggle("允许已配对手机手动传输剪贴板文字", isOn: Binding(get: { host.allowClipboard }, set: {
                     host.allowClipboard = $0
@@ -355,18 +408,20 @@ struct HostView: View {
                 })).disabled(!host.canRemember)
                     .help("只在手机主动请求时收发纯文本。剪贴板中可能有密码等敏感信息。")
             }
-            if host.active && host.trusted {
+            if host.active && (host.trusted || host.viewerTrusted) {
                 Toggle("等待远程连接时防止 Mac 自动睡眠", isOn: $host.keepAwake)
                     .toggleStyle(.checkbox)
                     .help("每次开启共享时默认勾选，停止共享后失效，不影响锁屏。会增加耗电，建议接电并保持开盖。")
-                Toggle("Mac 唤醒后恢复等待", isOn: Binding(get: { host.resumeOnWake }, set: {
-                    host.resumeOnWake = $0
-                    host.savePreferences()
-                }))
-                    .disabled(!host.canRemember)
-                    .help("为已配对手机记住此选项。唤醒后等候解锁和网络恢复，最多 60 秒。停止共享或重启后仍需手动开启。")
+                if host.trusted {
+                    Toggle("Mac 唤醒后恢复等待", isOn: Binding(get: { host.resumeOnWake }, set: {
+                        host.resumeOnWake = $0
+                        host.savePreferences()
+                    }))
+                        .disabled(!host.canRemember)
+                        .help("为已配对手机记住此选项。唤醒后等候解锁和网络恢复，最多 60 秒。停止共享或重启后仍需手动开启。")
+                }
             }
-            if !host.inputOnly && !host.pendingWake {
+            if !host.inputOnly && !host.pendingWake && !host.phoneIP.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("允许手机请求共享整台 Mac 的系统声音", isOn: Binding(get: { host.allowSystemSound }, set: {
                         host.allowSystemSound = $0
@@ -391,8 +446,6 @@ struct HostView: View {
             Text("关闭窗口后仍在菜单栏运行。停止共享或退出才能关闭连接。")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
         }
-        .padding(23).frame(width: 468).background(ink).preferredColorScheme(.dark)
-        .onAppear { host.observeLifecycle(); host.refresh() }
     }
 }
 
@@ -449,17 +502,18 @@ private struct ReadinessView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             Text("出门前检查").font(.headline)
-            check(host.addressIssue == nil, host.addressIssue ?? "两端地址格式正确")
+            check(host.addressIssue == nil, host.addressIssue ?? "设备地址格式正确")
             let local = host.hasLocalAddress
             check(local, local ? "Mac 地址已在本机隧道上" : "请确认 Tailscale 已开启且 Mac 地址正确")
             check(host.control, host.control ? "已允许辅助功能" : "需要辅助功能权限")
             if !host.inputOnly {
                 check(host.capture, host.capture ? "已允许录屏" : "需要录屏权限")
             }
-            check(host.trusted, host.trusted ? "已记住手机" : "请先在手机上配对并选择记住")
-            check(host.listening, host.listening ? (host.connected ? "手机已连接" : "Mac 正在监听，等待手机连接") : "Mac 尚未就绪")
+            if !host.phoneIP.isEmpty { check(host.trusted, host.trusted ? "已记住手机" : "请先在手机上配对并选择记住") }
+            if !host.viewerIP.isEmpty { check(host.viewerTrusted, host.viewerTrusted ? "已记住另一台 Mac" : "请先在另一台 Mac 上配对并选择记住") }
+            check(host.listening, host.listening ? (host.connected ? "设备已连接" : "Mac 正在等待设备连接") : "Mac 尚未就绪")
             check(host.preventingSleep, host.preventingSleep ? "已阻止闲置睡眠" : "未阻止闲置睡眠")
-            Text("本机检查无法确认外网可达。请用手机关闭 Wi-Fi 后实际连接。保持接电并开盖，防闲置睡眠不阻止锁屏。")
+            Text("本机检查无法确认外网可达。请用控制端在其他网络实际连接。保持接电并开盖，防闲置睡眠不阻止锁屏。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Toggle("登录时打开 PalmDeck", isOn: Binding(

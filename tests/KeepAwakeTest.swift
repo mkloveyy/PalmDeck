@@ -8,6 +8,11 @@ func CGPreflightScreenCaptureAccess() -> Bool { captureChecks += 1; return scree
 func AXIsProcessTrusted() -> Bool { controlGranted }
 
 final class Server {
+    var macPeer = ""
+    var macTrusted = false
+    var phoneConnected = false
+    var macConnected = false
+    func forgetMac() { macTrusted = false }
     var device: Data?
     var trusted: Bool { device != nil }
     var temporarySession = false

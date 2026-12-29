@@ -17,7 +17,7 @@ swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
   mac/{Desktop,Sources,VideoEncoder,EditorHit}.swift tests/EditorHitTest.swift -o build/test/EditorHitTest
 build/test/EditorHitTest
 swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
-  mac/VideoEncoder.swift tests/VideoTest.swift -o build/test/VideoTest
+  mac/VideoEncoder.swift mac/MacDecoder.swift tests/VideoTest.swift -o build/test/VideoTest
 build/test/VideoTest
 swiftc -parse-as-library -swift-version 5 -module-cache-path build/swift-cache \
   mac/Update.swift tests/UpdateTest.swift -o build/test/UpdateTest
@@ -32,4 +32,5 @@ java -cp build/test dev.palmdeck.GestureTest
 java -cp build/test dev.palmdeck.EditorFocusTest
 java -cp build/test dev.palmdeck.LinkTest
 tests/integration/run.sh
+bash tests/integration/mac-viewer.sh
 tests/qa/run.sh

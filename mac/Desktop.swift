@@ -15,6 +15,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var onH264: ((Data, Int, Int, Bool) -> Bool)?
     private var adaptation: VideoAdaptation?
     private var encoderRetry: DispatchWorkItem?
+    var macStream: MacStream?
     private var saver = false
     private var budget = VideoBudget()
     private var resumeEncoding: DispatchWorkItem?
@@ -178,7 +179,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private var profile: VideoProfile {
-        VideoProfile(hd: requestedHD, h264: onH264 != nil && encoderRetry == nil, automatic: adaptation, saver: saver)
+        VideoProfile(hd: requestedHD, h264: onH264 != nil && encoderRetry == nil, automatic: adaptation, saver: saver, mac: macStream)
     }
 
     func configureVideo(h264: Bool, adaptive: Bool, saver: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {
@@ -669,7 +670,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     static func shortcutFlags(key: UInt8, flags: UInt8) -> CGEventFlags? {
         // ANSI 字母、数字、空格及既有功能键。修饰键只作用于本次按下和松开。
         guard flags <= 15, (0...9).contains(key) || (11...23).contains(key) ||
-              [25, 26, 28, 29, 31, 32, 34, 35, 36, 37, 38, 40, 45, 46, 48, 49, 51, 53, 123, 124, 125, 126].contains(key)
+              (24...51).contains(key) || [53, 76, 115, 116, 117, 119, 121, 123, 124, 125, 126].contains(key)
         else { return nil }
         var result = CGEventFlags()
         if flags & 1 != 0 { result.insert(.maskCommand) }

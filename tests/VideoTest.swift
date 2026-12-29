@@ -59,6 +59,10 @@ enum VideoTest {
         }
         print("自适应降档与恢复、手动档、H.264 Annex-B 和异常输入测试通过")
 
+        let decoder = MacDecoder()
+        precondition(decoder.decode(Data([0,0,0,1,1]), width: 30, height: 30) == nil)
+        precondition(MacStream(11, 30, 1920) == nil && MacStream(1, 60, 2560) == nil)
+        precondition(VideoProfile(hd: false, h264: true, mac: .office).bitrate == 6_300_000)
         let w = 640, h = 360
         guard let encoder = VideoEncoder(width: w, height: h, profile: high)
             ?? VideoEncoder(width: w, height: h, profile: high, lowDelay: false) else {
@@ -77,11 +81,13 @@ enum VideoTest {
             guard let packet = encoder.encode(pixels) else { fatalError("硬件编码失败") }
             if index == 0 { precondition(packet.key) }
             if packet.key { precondition(packet.data.starts(with: [0,0,0,1]) && packet.data[4] & 31 == 7) }
+            let decoded = decoder.decode(packet.data, width: w, height: h)
+            precondition(decoded?.width == w && decoded?.height == h)
             stream.append(packet.data)
         }
         if let path = CommandLine.arguments.dropFirst().first {
             try stream.write(to: URL(fileURLWithPath: path))
         }
-        print("VideoToolbox 硬件 H.264 合成帧编码通过")
+        print("VideoToolbox H.264 合成帧编解码通过，硬解 \(decoder.hardware)")
     }
 }
