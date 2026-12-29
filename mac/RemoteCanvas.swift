@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct CanvasView: NSViewRepresentable {
-    let link: ViewerLink
+    @ObservedObject var link: ViewerLink
     func makeNSView(context: Context) -> RemoteCanvas {
         let view = RemoteCanvas()
         view.output = { [weak link] in link?.input($0) }
