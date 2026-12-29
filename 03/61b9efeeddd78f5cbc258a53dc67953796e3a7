@@ -1,0 +1,25 @@
+README.en.md
+  s_de6c90f1991906::t_7f311ddd1167aa 50
+  s_de6c90f1991906::t_35cb0b9a4ab22f 3,13,21,23,25,27,34,123,153
+COMPARISON.md
+  s_de6c90f1991906::t_35cb0b9a4ab22f 3,7
+README.md
+  s_de6c90f1991906::t_35cb0b9a4ab22f 7,24,26,28,30,43,66,72,171
+  s_de6c90f1991906::t_7f311ddd1167aa 59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "0361b9efeeddd78f5cbc258a53dc67953796e3a7",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
