@@ -4,7 +4,7 @@
 
 **用另一台 Mac 或 Android 手机通过 Tailscale 操作 Mac。** 两端可以同时连接。Mac 控制端可随时切换自动和固定画质，两端使用 0.7.5 时最高 15 Mbps、60 fps。手机竖屏时在上面看桌面，拇指在下面滑动，点小按钮时手指不会挡住它。横过手机，整块屏幕都能当触控板。坐回 Mac 前，还可以关掉画面继续操作。
 
-**[Mac 通用版 0.7.4](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.4/PalmDeck-0.7.4-macOS-universal.zip) · [Android 0.5.8 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.4/PalmDeck-0.5.8.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.4) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.4/SHA256SUMS)
+**[Mac 通用版 0.7.5](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.5/PalmDeck-0.7.5-macOS-universal.zip) · [Android 0.5.8 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.5/PalmDeck-0.5.8.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.5) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.5/SHA256SUMS)
 
 ![竖屏滑动指针、放大窗口并勾选清单，横屏切换纯触控板](assets/demo.gif)
 
@@ -45,7 +45,7 @@
 
 ## 手机端功能
 
-**Mac 0.7.4 搭配 Android 0.5.8。** Mac 开盖运行、只有显示器熄灭时，手机通过验证并请求画面后会尝试点亮实体屏幕，最多等待 3 秒。等待连接和仅键鼠模式不会主动点亮屏幕。此功能不能唤醒已睡眠的整机，也不会解锁 Mac。
+**Mac 0.7.5 搭配 Android 0.5.8。** Mac 开盖运行、只有显示器熄灭时，手机通过验证并请求画面后会尝试点亮实体屏幕，最多等待 3 秒。等待连接和仅键鼠模式不会主动点亮屏幕。此功能不能唤醒已睡眠的整机，也不会解锁 Mac。
 
 新旧版本可以搭配使用，连接 0.4 系列时继续用 JPEG 传画面。
 
@@ -68,13 +68,13 @@
 | 平台 | 安装要求 | 已验证范围 |
 | --- | --- | --- |
 | Android | Android 9（API 28）及以上，无品牌限制 | 0.5.8 通过 60 项 Android 15（API 35）模拟测试 |
-| Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | 0.7.4 在 Apple 芯片上通过模拟双端并发和 H.264 回环测试。两台实体 Mac 加手机同时控制、Intel 真机尚待验证 |
+| Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | 0.7.5 在 Apple 芯片上通过模拟双端并发和 H.264 回环测试。两台实体 Mac 加手机同时控制、Intel 真机尚待验证 |
 
 最低版本是安装要求，未逐一测试所有系统和机型。两台设备都需运行 [Tailscale](https://tailscale.com/download)。无需部署 PalmDeck 服务器，也无需打开 macOS 的「屏幕共享」。
 
 **从旧版升级。** 直接覆盖安装 `PalmDeck-0.5.8.apk`，不要卸载或清除数据。手机可先连旧 Mac，使用前台断网重连和画中画。旧手机仍能连接新版 Mac 的普通共享模式。选窗口和副屏、系统声音、组合键、光标跟随及 Mac 端的仅键鼠模式需要两端均为 0.4.0 或更高版本。保留同一台设备上的原签名、地址和应用数据即可沿用配对。
 
-Intel 和 Apple 芯片都下载 `PalmDeck-0.7.4-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
+Intel 和 Apple 芯片都下载 `PalmDeck-0.7.5-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
 
 1. 在 Mac 解压 ZIP，将 `PalmDeck.app` 放到个人「应用程序」目录（`~/Applications`）再打开。升级时先退出旧版，再替换同一位置的应用。
 2. 把 APK 传到手机，例如通过 [Taildrop](https://tailscale.com/docs/features/taildrop)。在文件管理中打开 APK。升级时直接覆盖安装，保留应用数据。
@@ -173,7 +173,7 @@ PalmDeck 和 MeowDisplay 都能通过 Tailscale 连接，也都可以关掉画�
 ```sh
 ./build.sh --init-key   # 仅首次创建本机 Android 签名并构建
 ./build-mac.sh          # 分别编译 arm64 和 x86_64，合成一个通用应用后签名
-./package.sh            # 检查两种架构，生成 build/release/0.7.4/ 下的安装包和校验文件
+./package.sh            # 检查两种架构，生成 build/release/0.7.5/ 下的安装包和校验文件
 ```
 
 后续用 `./build.sh` 构建 APK。备份 `.tools/signing/`，不要提交或分享。脚本拒绝覆盖已有密钥，并核对签名、包名和版本号。Android 只能用[相同签名](https://developer.android.com/studio/publish/app-signing)直接覆盖旧版。自己的签名无法覆盖其他人签名的 APK。
