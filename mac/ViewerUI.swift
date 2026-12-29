@@ -128,7 +128,7 @@ struct ViewerSetup: View {
                 }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
                   .disabled(!link.busy && (!Host.validAddress(host.macIP) || !Host.validAddress(remote) || host.macIP == remote))
             }
-            Text("控制端无需打开录屏或辅助功能。关闭远程桌面窗口即断开。").font(.caption).foregroundStyle(.secondary)
+            Text("控制端无需录屏。接管系统快捷键需要辅助功能权限。").font(.caption).foregroundStyle(.secondary)
         }.padding(.top, 8)
     }
 }
@@ -252,6 +252,9 @@ private struct ViewerSession: View {
     private func shortcut(_ title: String, _ key: UInt8, _ flags: UInt8 = 1) -> some View {
         Button(title) { link.input([13,key,flags]) }
     }
+    private func routing(_ mode: ViewerLink.KeyboardMode) -> Binding<Bool> {
+        Binding(get: { link.keyboardMode == mode }, set: { link.keyboardMode = $0 ? mode : .local })
+    }
     private var tools: some View {
         HStack(spacing: 9) {
             Button { selecting.toggle() } label: {
@@ -263,11 +266,17 @@ private struct ViewerSession: View {
                 Text("远程输入法").tag(true)
             }.pickerStyle(.segmented).labelsHidden().frame(width: 184)
                 .help("本机输入法在这台 Mac 上选词，远程输入法在远程 Mac 上选词。切换后点一下远程画面。")
-            Menu("快捷键") {
+            Menu(link.keyboardMode == .full ? (link.keyboardEngaged ? "快捷键 · 接管中" : "快捷键 · 待点击") : "快捷键") {
                 if link.canSwitchApps {
                     Section("本次连接") {
-                        Toggle("用 ⌘Tab 切换远程应用", isOn: $link.routeCommandTab)
-                        Text("也可按 ⌥Tab，无需勾选")
+                        Toggle("全键盘接管", isOn: routing(.full))
+                        if link.keyboardMode == .full {
+                            Text("点画面接管，鼠标移出即暂停")
+                            Text("含 ⌘Tab、⌘Q 和 ⌘W，输入法单独选择")
+                        } else {
+                            Toggle("仅接管 ⌘Tab", isOn: routing(.commandTab))
+                            Text("也可按 ⌥Tab，无需勾选")
+                        }
                     }
                 }
                 Section("立即发送到远程 Mac") {

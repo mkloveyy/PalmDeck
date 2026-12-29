@@ -120,9 +120,9 @@ import VideoToolbox
         }
         let canvas = findCanvas(view)!
         precondition(!window.isKeyWindow && canvas.switchEnabled)
-        func keyEvent(_ code: UInt16, _ flags: NSEvent.ModifierFlags, _ type: NSEvent.EventType = .keyDown) -> NSEvent {
+        func keyEvent(_ code: UInt16, _ flags: NSEvent.ModifierFlags, _ type: NSEvent.EventType = .keyDown, repeatKey: Bool = false) -> NSEvent {
             NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
-                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
+                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: repeatKey, keyCode: code)!
         }
         precondition(window.makeFirstResponder(canvas))
         precondition(view.performKeyEquivalent(with: keyEvent(48,.option)))
@@ -131,10 +131,11 @@ import VideoToolbox
         wait("切换并确认") { events.suffix(3).elementsEqual(["switch 1","switch 9","switch 0"]) }
         link.remoteInput = true
         wait("切换到远程输入法") { canvas.remoteInput }
-        link.routeCommandTab = true
+        link.keyboardMode = .commandTab
         link.remoteInput = false
         wait("切回本机输入法") { !canvas.remoteInput }
         precondition(findCanvas(view) === canvas)
+        precondition(!canvas.routeSystemShortcut(keyEvent(12,.command)))
         canvas.keyDown(with: keyEvent(48,.command))
         canvas.keyDown(with: keyEvent(53,.command))
         canvas.keyDown(with: keyEvent(48,.command))
@@ -146,13 +147,49 @@ import VideoToolbox
         link.send([13,8,1,2,0,10,0,20])
         wait("输入") { events.contains("text 你好 👋") && events.contains("shortcut 8 1") && events.contains("scroll 10 20") }
         precondition(!events.contains("text ni"))
-        link.routeCommandTab = false
+        link.keyboardMode = .local
         link.remoteInput = true
         wait("再次切换到远程输入法") { canvas.remoteInput }
         print("PASS SwiftUI 同步输入法和 ⌘Tab 设置，⌥Tab 经过窗口快捷键分发")
         canvas.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
             windowNumber: 0, context: nil, characters: "N", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45)!)
         wait("远程输入按键") { events.contains("shortcut 45 8") }
+        link.keyboardMode = .full
+        wait("全键盘开关") { canvas.mode == .full }
+        let quit = keyEvent(12,.command)
+        precondition(!canvas.routeSystemShortcut(quit))
+        func clickCanvas() {
+            let p = canvas.convert(NSPoint(x:canvas.bounds.midX,y:canvas.bounds.midY),to:nil)
+            let click = NSEvent.mouseEvent(with:.leftMouseDown,location:p,modifierFlags:[],timestamp:0,
+                windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            canvas.mouseDown(with:click)
+            canvas.mouseUp(with:click)
+        }
+        clickCanvas()
+        precondition(canvas.routeSystemShortcut(quit))
+        precondition(canvas.routeSystemShortcut(keyEvent(12,.command,repeatKey:true)))
+        precondition(canvas.routeSystemShortcut(keyEvent(13,.command)))
+        precondition(canvas.routeSystemShortcut(keyEvent(49,.control)))
+        precondition(canvas.routeSystemShortcut(keyEvent(49,.command)))
+        precondition(canvas.routeSystemShortcut(keyEvent(123,.control)))
+        precondition(canvas.routeSystemShortcut(keyEvent(3,[.command,.control])))
+        precondition(!canvas.routeSystemShortcut(keyEvent(53,[.command,.option])))
+        precondition(!canvas.routeSystemShortcut(keyEvent(12,[.command,.control])))
+        precondition(!canvas.routeSystemShortcut(keyEvent(0,[])))
+        precondition(!canvas.routeSystemShortcut(keyEvent(12,.command,.keyUp)))
+        wait("全键盘指令") { events.suffix(6).elementsEqual(["shortcut 12 1","shortcut 13 1","shortcut 49 4",
+            "shortcut 49 1","shortcut 123 4","shortcut 3 5"]) }
+        precondition(events.filter { $0 == "shortcut 12 1" }.count == 1)
+        precondition(canvas.routeSystemShortcut(keyEvent(48,.command)))
+        canvas.mouseExited(with:NSEvent.otherEvent(with:.applicationDefined,location:.zero,modifierFlags:[],
+            timestamp:0,windowNumber:0,context:nil,subtype:0,data1:0,data2:0)!)
+        wait("移出时取消切换") { events.suffix(2).elementsEqual(["switch 1","switch 8"]) }
+        precondition(!canvas.routeSystemShortcut(quit) && !canvas.performKeyEquivalent(with:keyEvent(8,.command)))
+        clickCanvas()
+        precondition(canvas.routeSystemShortcut(keyEvent(50,.command)))
+        precondition(window.makeFirstResponder(nil))
+        precondition(!canvas.routeSystemShortcut(quit))
+        print("PASS 全键盘按需接管、保留本机系统键、鼠标移出暂停、点击恢复和失焦释放")
         let low = MacStream(2,15,1920)!
         link.send(low.packet)
         wait("切换码率") { link.applied == low }
@@ -184,6 +221,7 @@ import VideoToolbox
         let second = phoneConnect()
         link.close()
         wait("释放") { !host.macConnected }
+        precondition(link.keyboardMode == .local)
         precondition(host.phoneConnected)
         connect("")
         wait("免码") { link.live && link.paired && link.lastImage != nil }
@@ -212,7 +250,9 @@ import VideoToolbox
         link.listSources()
         wait("枚举屏幕和窗口") { link.sources.count == 3 }
         for choice in link.sources.dropFirst() {
+            link.keyboardMode = .full
             link.select(choice)
+            precondition(link.keyboardMode == .local)
             wait("选源解码") { link.source == choice && link.ready }
             precondition(link.canSwitchApps == (choice.kind != 2))
             link.input([13,49,4])
