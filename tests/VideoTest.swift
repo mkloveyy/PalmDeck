@@ -1,10 +1,41 @@
 import Foundation
+import Metal
+import CoreImage
 import VideoToolbox
 
 // 只编码测试生成的像素，不打开屏幕采集或访问真实桌面。
 @main
 enum VideoTest {
+    static func checkOrientation() {
+        guard let device = MTLCreateSystemDefaultDevice(), device.hasUnifiedMemory else { return }
+        let queue = device.makeCommandQueue()!
+        let context = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates:false])
+        var src: CVPixelBuffer?
+        precondition(CVPixelBufferCreate(nil,64,64,kCVPixelFormatType_32BGRA,[kCVPixelBufferIOSurfacePropertiesKey:[:]] as CFDictionary,&src) == noErr)
+        let pixels = src!
+        CVPixelBufferLockBaseAddress(pixels,[])
+        let stride = CVPixelBufferGetBytesPerRow(pixels)
+        for r in 0..<64 {
+            let p = CVPixelBufferGetBaseAddress(pixels)!.advanced(by:r*stride).assumingMemoryBound(to:UInt32.self)
+            for i in 0..<64 { p[i] = r < 32 ? 0xffff0000 : 0xff0000ff }
+        }
+        CVPixelBufferUnlockBaseAddress(pixels,[])
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:64,height:64,mipmapped:false)
+        desc.usage=[.shaderWrite,.shaderRead,.renderTarget]
+        desc.storageMode = .shared
+        let tex = device.makeTexture(descriptor:desc)!
+        let cmd = queue.makeCommandBuffer()!
+        let image = ViewerFrame.metalImage(pixels)
+        context.render(image, to:tex, commandBuffer:cmd, bounds:image.extent,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
+        cmd.commit();cmd.waitUntilCompleted()
+        var result = [UInt32](repeating:0,count:4096)
+        tex.getBytes(&result,bytesPerRow:256,from:MTLRegionMake2D(0,0,64,64),mipmapLevel:0)
+        precondition(result.first == 0xffff0000 && result.last == 0xff0000ff)
+        print("PASS Metal 合成色块方向及颜色")
+    }
+
     static func main() throws {
+        checkOrientation()
         var mac = MacAdaptation()
         for _ in 0..<20 { precondition(mac.sample(elapsed: 0.23, bytes: 250000, queued: 0, now: 0) == nil) }
         for step in 0..<4 {
@@ -44,6 +75,25 @@ enum VideoTest {
             precondition(control.current == cap)
         }
         print("PASS 原生尺寸、可调上限、低档去重及自动退档恢复")
+        var burst = MotionBurst()
+        for i in 0..<7 { precondition(!burst.record(Double(i)/60)) }
+        precondition(!burst.record(1))
+        for i in 1..<7 { precondition(!burst.record(1 + Double(i)/60)) }
+        precondition(burst.record(1.12))
+        var dynamic = MacAdaptation(ceiling:upper)
+        precondition(dynamic.motion(true) == MacStream(15,60,3024))
+        precondition(dynamic.motion(true) == nil && dynamic.motion(false) == upper)
+        let maxRate = MacStream(30,60,3456)!
+        precondition(maxRate.compatible(clarity:true,wide:false,expanded:true) == .clarity)
+        precondition(maxRate.compatible(clarity:false,wide:false,expanded:true) == .standard)
+        precondition(maxRate.compatible(clarity:false,wide:false,expanded:false) == highRate.legacy)
+        var wide = MacAdaptation(ceiling:maxRate)
+        for (step,rate) in [25,20,15,12,10].enumerated() {
+            for _ in 0..<5 { _ = wide.sample(elapsed:0.35,bytes:800,queued:0,now:Double(2*step)) }
+            precondition(wide.current.mbps == rate)
+        }
+        precondition(wide.motion(true) == nil && wide.motion(false) == nil && wide.current.width == 2560)
+        print("PASS 持续滚动、静止恢复、拥塞保护和 30 Mbps 逐级回退")
         var boost = MacAdaptation()
         precondition(boost.current == highRate && mac.current == highRate)
         for t in 1...4 { _ = boost.sample(elapsed:0.30,bytes:12000,queued:360000,now:Double(t)/30) }
@@ -153,7 +203,7 @@ enum VideoTest {
 
         let decoder = MacDecoder()
         precondition(decoder.decode(Data([0,0,0,1,1]), width: 30, height: 30) == nil)
-        precondition(MacStream(16, 30, 1920) == nil && MacStream(1, 61, 2560) == nil)
+        precondition(MacStream(31, 30, 1920) == nil && MacStream(1, 61, 2560) == nil)
         precondition(VideoProfile(hd: false, h264: true, mac: .office).bitrate == 6_300_000)
         let w = 640, h = 360
         guard let encoder = VideoEncoder(width: w, height: h, profile: high)

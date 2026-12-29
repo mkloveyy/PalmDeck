@@ -554,6 +554,7 @@ private struct StreamCard: View {
                 metric("对端确认", String(format: "%.1f fps", sample.confirmedFPS))
             }
             HStack {
+                if sample.device == "Mac" { metric("采集至送编", sample.captureMS.map { String(format: "%.1f ms", $0) } ?? "—") }
                 metric("平均编码", sample.encodeMS.map { String(format: "%.1f ms", $0) } ?? "—")
                 metric("平均确认", sample.ackMS.map { String(format: "%.1f ms", $0) } ?? "—")
                 metric("画面码率", String(format: "%.2f Mbps", sample.mbps))

@@ -1,5 +1,7 @@
 import AppKit
 import SwiftUI
+import Metal
+import CoreImage
 
 struct CanvasView: NSViewRepresentable {
     @ObservedObject var link: ViewerLink
@@ -8,6 +10,7 @@ struct CanvasView: NSViewRepresentable {
         view.output = { [weak link] in link?.input($0) }
         view.remoteInput = link.remoteInput
         view.configureSwitching(link)
+        view.displayMode = link.displayMode
         link.frame = { [weak view] in view?.show($0) }
         if let image = link.lastImage { view.show(image) }
         return view
@@ -15,6 +18,7 @@ struct CanvasView: NSViewRepresentable {
     func updateNSView(_ nsView: RemoteCanvas, context: Context) {
         nsView.remoteInput = link.remoteInput
         nsView.configureSwitching(link)
+        nsView.displayMode = link.displayMode
     }
     static func dismantleNSView(_ view: RemoteCanvas, coordinator: ()) { view.stopRouting() }
 }
@@ -144,7 +148,16 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     private let picture = CALayer()
     private var area: NSTrackingArea?
     private var marked = ""
-    private var image: CGImage?
+    private var image: ViewerFrame?
+    private var screen = MetalScreen()
+    private lazy var fallback = CIContext(options: [.cacheIntermediates: false])
+    private var pan = CGPoint.zero
+    private var draggingCanvas = false
+    var displayMode = ViewerLink.DisplayMode.smart {
+        didSet {
+            if oldValue != displayMode { pan = .zero; position() }
+        }
+    }
     private var button: UInt8 = 0
     private var commandClick: NSPoint?
     private var point = NSPoint.zero
@@ -157,16 +170,67 @@ final class RemoteCanvas: NSView, NSTextInputClient {
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
         picture.contentsGravity = .resizeAspect
+        layer?.masksToBounds = true
         layer?.addSublayer(picture)
+        if let screen {
+            screen.presented = { [weak self] frame, time in
+                guard let self, self.window != nil else { return }
+                self.session?.presented(frame, at: time)
+            }
+            screen.failed = { [weak self] in
+                guard let self else { return }
+                self.screen?.layer.removeFromSuperlayer()
+                self.screen = nil
+                self.session?.useDecodeCounter()
+                if let image = self.image { self.show(image) }
+            }
+            picture.addSublayer(screen.layer)
+        }
     }
     required init?(coder: NSCoder) { nil }
 
-    func show(_ image: CGImage) {
+    func show(_ image: ViewerFrame) {
+        let changed = self.image?.width != image.width || self.image?.height != image.height
+        self.image = image
+        if changed { position() }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        self.image = image
-        picture.contents = image
-        picture.frame = Self.fit(CGSize(width: image.width, height: image.height), in: bounds)
+        screen?.layer.isHidden = image.pixels == nil
+        if let pixels = image.pixels {
+            if let screen {
+                picture.contents = nil
+                screen.draw(image)
+            } else {
+                let source = CIImage(cvPixelBuffer: pixels)
+                picture.contents = fallback.createCGImage(source, from: source.extent)
+            }
+        } else { picture.contents = image.bitmap }
+        CATransaction.commit()
+    }
+
+    static func pixelRect(_ size: CGSize, in bounds: CGRect, scale: CGFloat, pan: CGPoint) -> CGRect {
+        func origin(_ length: CGFloat, _ space: CGFloat, _ offset: CGFloat) -> CGFloat {
+            let margin = (space * scale - length).rounded()
+            return (margin < 0 ? max(margin, min(0,(margin/2 + offset * scale).rounded())) : floor(margin/2)) / scale
+        }
+        return CGRect(x: origin(size.width,bounds.width,pan.x), y: origin(size.height,bounds.height,pan.y),
+                      width: size.width / scale,height: size.height / scale)
+    }
+
+    private func position() {
+        guard let image, !bounds.isEmpty else { return }
+        let size = CGSize(width:image.width,height:image.height)
+        let fit = Self.fit(size, in: bounds)
+        let scale = window?.backingScaleFactor ?? 1
+        if window != nil { session?.matchDisplay(max(fit.width,fit.height) * scale) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if displayMode == .pixel {
+            let rect = Self.pixelRect(size,in:bounds,scale:scale,pan:pan)
+            pan = CGPoint(x:rect.midX - bounds.midX, y:rect.midY - bounds.midY)
+            picture.frame = rect
+        } else { picture.frame = fit }
+        screen?.layer.frame = picture.bounds
         CATransaction.commit()
     }
     static func fit(_ image: CGSize, in bounds: CGRect) -> CGRect {
@@ -176,10 +240,15 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     }
     override func layout() {
         super.layout()
-        if let image { show(image) }
+        position()
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        position()
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        position()
         stopRouting()
         NotificationCenter.default.removeObserver(self)
         window?.acceptsMouseMovedEvents = true
@@ -221,6 +290,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     }
     @objc private func releaseInput() {
         stopRouting()
+        draggingCanvas = false
         if button != 0 { sendPointer(0) }
         inputContext?.discardMarkedText()
         unmarkText()
@@ -256,14 +326,27 @@ final class RemoteCanvas: NSView, NSTextInputClient {
         return picture.frame.contains(convert(event.locationInWindow, from: nil))
     }
     override func mouseDown(with event: NSEvent) {
+        if displayMode == .pixel, event.modifierFlags.contains([.option,.command]), button == 0 {
+            draggingCanvas = true
+            return
+        }
         focusCanvas(event)
         pointer(event, event.modifierFlags.contains(.control) ? 2 : 1)
     }
     override func rightMouseDown(with event: NSEvent) { focusCanvas(event); pointer(event,2) }
-    override func mouseUp(with event: NSEvent) { pointer(event,0) }
+    override func mouseUp(with event: NSEvent) {
+        if draggingCanvas { draggingCanvas = false; return }
+        pointer(event,0)
+    }
     override func rightMouseUp(with event: NSEvent) { pointer(event,0) }
     override func mouseMoved(with event: NSEvent) { pointer(event,0) }
-    override func mouseDragged(with event: NSEvent) { if button != 0 { pointer(event,button) } }
+    override func mouseDragged(with event: NSEvent) {
+        if draggingCanvas {
+            pan.x += event.deltaX
+            pan.y += event.deltaY
+            position()
+        } else if button != 0 { pointer(event,button) }
+    }
     override func rightMouseDragged(with event: NSEvent) { mouseDragged(with: event) }
     override func scrollWheel(with event: NSEvent) {
         guard picture.frame.contains(convert(event.locationInWindow, from: nil)) else { return }
@@ -296,7 +379,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
         return true
     }
     override func keyDown(with event: NSEvent) {
-        guard acceptsKeys, picture.contents != nil, !handleSwitcher(event) else { return }
+        guard acceptsKeys, image != nil, !handleSwitcher(event) else { return }
         if remoteInput || (!hasMarkedText() && (!event.modifierFlags.intersection([.command,.control]).isEmpty ||
             [36,48,51,53,76,115,116,117,119,121,123,124,125,126,96,97,98,99,100,101,103,109,111,118,120,122].contains(event.keyCode))) {
             shortcut(event)
@@ -337,5 +420,62 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         let rect = NSRect(x: point.x, y: point.y, width: 1, height: 18)
         return window?.convertToScreen(convert(rect, to: nil)) ?? .zero
+    }
+}
+
+// nextDrawable 在窗口被遮挡时可能阻塞。独立队列只保留最新的已解码帧。
+private final class MetalScreen {
+    let layer = CAMetalLayer()
+    private let work = DispatchQueue(label: "PalmDeck.present", qos: .userInteractive)
+    private let commands: MTLCommandQueue
+    private let context: CIContext
+    private let color = CGColorSpace(name: CGColorSpace.sRGB)!
+    private var drawing = false
+    private var pending: ViewerFrame?
+    var presented: ((ViewerFrame,Double) -> Void)?
+    var failed: (() -> Void)?
+
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
+        commands = queue
+        context = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false])
+        layer.device = device
+        layer.framebufferOnly = false
+        layer.colorspace = color
+        layer.pixelFormat = .bgra8Unorm
+    }
+
+    func draw(_ frame: ViewerFrame) {
+        guard !drawing else { pending = frame; return }
+        guard let pixels = frame.pixels else { return }
+        drawing = true
+        layer.drawableSize = CGSize(width: frame.width,height: frame.height)
+        work.async { [weak self] in
+            guard let self else { return }
+            guard let target = self.layer.nextDrawable(), let buffer = self.commands.makeCommandBuffer() else {
+                DispatchQueue.main.async { self.failed?() }
+                return
+            }
+            let image = ViewerFrame.metalImage(pixels)
+            self.context.render(image, to: target.texture, commandBuffer: buffer, bounds: image.extent, colorSpace: self.color)
+            target.addPresentedHandler { [weak self] drawable in
+                let time = drawable.presentedTime
+                DispatchQueue.main.async { [weak self] in self?.presented?(frame,time) }
+            }
+            buffer.addCompletedHandler { [weak self] command in
+                let ok = command.status == .completed
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    guard ok else { self.failed?(); return }
+                    self.drawing = false
+                    if let next = self.pending {
+                        self.pending = nil
+                        self.draw(next)
+                    }
+                }
+            }
+            buffer.present(target)
+            buffer.commit()
+        }
     }
 }

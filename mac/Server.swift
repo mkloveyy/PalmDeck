@@ -16,12 +16,15 @@ struct StreamMeter {
     var start = ProcessInfo.processInfo.systemUptime
     var encoded = 0, sent = 0, confirmed = 0, bytes = 0
     var encodingTime = 0.0, confirmationTime = 0.0
+    var captured = 0
+    var captureTime = 0.0
     var peakQueue = 0
     var dimensions = "—"
 
     struct Sample {
         let device: String, codec: String, dimensions: String
         let encodedFPS: Double, sentFPS: Double, confirmedFPS: Double, mbps: Double
+        let captureMS: Double?
         let encodeMS: Double?, ackMS: Double?
         let outstanding: Int, limit: Int, queued: Int?, peakQueue: Int
     }
@@ -32,6 +35,7 @@ struct StreamMeter {
         let sample = Sample(device: device, codec: codec, dimensions: dimensions,
                             encodedFPS: Double(encoded)/elapsed, sentFPS: Double(sent)/elapsed,
                             confirmedFPS: Double(confirmed)/elapsed, mbps: Double(bytes)*8e-6/elapsed,
+                            captureMS: captured == 0 ? nil : captureTime * 1000 / Double(captured),
                             encodeMS: encoded == 0 ? nil : encodingTime*1000/Double(encoded),
                             ackMS: confirmed == 0 ? nil : confirmationTime*1000/Double(confirmed),
                             outstanding: outstanding, limit: limit, queued: queued, peakQueue: max(queued ?? 0, peakQueue))
@@ -204,7 +208,30 @@ private final class PeerSession {
     private var pacer: MacPacer?
     private var modern = false
     private var frameWindow = MacFrameWindow()
+    private var settling: DispatchWorkItem?
+    private var motion = MotionBurst()
+    private var lastScroll = -Double.infinity
     private var adaptiveMac: MacAdaptation?
+    private func resetMotion() {
+        settling?.cancel()
+        settling = nil
+        motion = MotionBurst()
+        lastScroll = -.infinity
+    }
+    private func observeChange(_ now: Double, _ moving: Bool) {
+        guard adaptiveMac != nil, !switching, frameGate == .open, !sourceLost,
+              moving || lastButton == 1 || now - lastScroll < 0.12,
+              motion.record(now) else { return }
+        if let next = adaptiveMac?.motion(true) { apply(next) }
+        settling?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.settling = nil
+            if let next = self.adaptiveMac?.motion(false) { self.apply(next) }
+        }
+        settling = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: task)
+    }
     let exchange = MacExchange(host: true)
     var access: UInt8 = 0 { didSet { updateAccess() } }
 
@@ -228,7 +255,7 @@ private final class PeerSession {
         let mask: UInt8 = pairedSession && macTrusted ? access : 0
         allowSystemSound = mask & 4 != 0
         exchange.permissions = mask
-        send(Data([25, mask | 0xe0])) // 0x80 连续切换应用，0x40 鼠标组合键，0x20 原生清晰及自动上限
+        send(Data([25, mask | 0xf0])) // 0x80 连续切换应用，0x40 鼠标组合键，0x20 原生清晰及自动上限，0x10 支持 30 Mbps
     }
 
     private func apply(_ settings: MacStream) {
@@ -305,6 +332,16 @@ private final class PeerSession {
     init(defaults: UserDefaults, fromMac: Bool) {
         self.fromMac = fromMac
         self.defaults = defaults
+        desktop.canPrepareFrame = { [weak self] in
+            guard let self, let pacer = self.pacer, !self.sentFrames.isEmpty else { return true }
+            return pacer.remaining <= pacer.mbps * 5000
+        }
+        desktop.onCapture = { [weak self] age, now, moving in
+            guard let self else { return }
+            self.meter.captured += 1
+            self.meter.captureTime += age
+            self.observeChange(now,moving)
+        }
         desktop.onEncoded = { [weak self] duration in
             guard let self else { return }
             self.meter.encoded += 1
@@ -501,10 +538,12 @@ private final class PeerSession {
                     guard let settings = MacStream(Int(body[0]), Int(body[1]), number(2)) else {
                         self.disconnect(); return
                     }
+                    self.resetMotion()
                     self.adaptiveMac = kind == 24 ? MacAdaptation(ceiling: settings) : nil
                     self.apply(settings)
                 case 22:
                     guard body == [1] else { self.disconnect(); return }
+                    self.resetMotion()
                     self.adaptiveMac = MacAdaptation()
                     self.apply(.standard)
                 case 23:
@@ -526,6 +565,7 @@ private final class PeerSession {
                     self.lastButton = mask
                 case 2:
                     guard self.canInput else { break }
+                    self.lastScroll = ProcessInfo.processInfo.systemUptime
                     self.desktop.scroll(dx: Int(Int16(truncatingIfNeeded: number(0))), dy: Int(Int16(truncatingIfNeeded: number(2))))
                 case 3:
                     let size = number(0)
@@ -885,6 +925,7 @@ private final class PeerSession {
         let wasPaired = active
         let old = client
         modern = false
+        resetMotion()
         adaptiveMac = nil
         if fromMac {
             exchange.disconnect()

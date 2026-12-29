@@ -38,6 +38,8 @@ final class SystemSound {
 final class Desktop {
     static var testAVC: Data?
     var macStream: MacStream?
+    var canPrepareFrame: (() -> Bool)?
+    var onCapture: ((Double,Double,Bool) -> Void)?
     var onEncoded: ((TimeInterval) -> Void)?
     private var frame: ((Data) -> Void)?
     private var avc: ((Data, Int, Int, Bool) -> Bool)?

@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import CoreGraphics
+import QuartzCore
 import Network
 import CryptoKit
 import Security
@@ -105,8 +106,60 @@ final class ViewerLink: ObservableObject {
     func changeMode(automatic: Bool) {
         if automatic != self.automatic { setQuality(automatic ? nil : (fixed ?? applied ?? quality)) }
     }
-    private(set) var lastImage: CGImage?
-    var frame: ((CGImage) -> Void)?
+    enum DisplayMode: String, CaseIterable { case smart = "智能匹配", fit = "适应窗口", pixel = "原始像素 1:1" }
+    @Published var displayMode = DisplayMode.smart {
+        didSet { if displayMode != oldValue { refreshTarget() } }
+    }
+    @Published private(set) var wideRate = false
+    @Published private(set) var diagnostics = "等待显示统计"
+    private(set) var lastImage: ViewerFrame?
+    var frame: ((ViewerFrame) -> Void)?
+    private var displayWidth: Int?
+    private var resize: DispatchWorkItem?
+    private var lastPresented = 0.0
+    private var intervals = [Double]()
+    private var decodeTime = 0.0, renderTime = 0.0
+    private var shown = 0, stalls = 0
+    private var hasPresentation = false
+
+    func useDecodeCounter() { hasPresentation = false }
+
+    func presented(_ image: ViewerFrame, at time: Double) {
+        guard ready, time > lastPresented, time >= image.decodedAt else { return }
+        let interval = time - lastPresented
+        // 长时间无画面更新可能只是阅读静止内容，单独排除空闲间隔。
+        if interval <= 0.5 {
+            intervals.append(interval)
+            if interval > 0.080 { stalls += 1 }
+        }
+        lastPresented = time
+        hasPresentation = true
+        shown += 1
+        renderTime += time - image.decodedAt
+    }
+
+    func matchDisplay(_ pixels: CGFloat) {
+        guard pixels > 0 else { return }
+        let target = MacStream.widths.first { CGFloat($0) >= pixels - 1 } ?? 3456
+        guard displayWidth != target else { return }
+        displayWidth = target
+        refreshTarget()
+    }
+
+    private func refreshTarget() {
+        resize?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.live, self.automatic, self.supportsClarity else { return }
+            if self.lastCeiling != self.effectiveCeiling { self.sendQuality() }
+        }
+        resize = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: work)
+    }
+    private var lastCeiling: MacStream?
+    var effectiveCeiling: MacStream {
+        guard displayMode == .smart, let displayWidth else { return ceiling }
+        return MacStream(ceiling.mbps, ceiling.fps, min(displayWidth,ceiling.width))!
+    }
     private var connection: NWConnection?
     private var timer: Timer?
     private let decoding = DispatchQueue(label: "PalmDeck.decode", qos: .userInteractive)
@@ -221,9 +274,22 @@ final class ViewerLink: ObservableObject {
         let t = now
         if t - lastRx > 16 { lost("主机响应超时。"); return }
         let elapsed = max(0.01, t - lastTick)
-        stats = String(format: "%@   ·   %.1f Mbps   ·   %.0f fps   ·   RTT %@ ms   ·   %.1f MB",
-                       codec, Double(received - previous) * 8e-6 / elapsed, Double(frames) / elapsed,
-                       latency, Double(received) / 1e6)
+        let useDisplay = hasPresentation && !codec.hasPrefix("JPEG")
+        stats = String(format: "%@ · %.1f Mbps · %@ %.0f fps · RTT %@ ms · %.1f MB",
+                       codec, Double(received - previous) * 8e-6 / elapsed, useDisplay ? "显示" : "解码",
+                       Double(useDisplay ? shown : frames) / elapsed, latency, Double(received) / 1e6)
+        func ms(_ time: Double, _ count: Int) -> String {
+            count == 0 ? "—" : String(format:"%.1f ms",time * 1000 / Double(count))
+        }
+        let p95 = intervals.isEmpty ? "—" : ms(intervals.sorted()[Int(ceil(Double(intervals.count)*0.95))-1],1)
+        diagnostics = String(format:"解码 %.0f fps · %@", Double(frames) / elapsed, ms(decodeTime,frames))
+            + "   解码后到显示 " + ms(renderTime,shown)
+            + "\n显示间隔 P95 " + p95 + "   80–500 ms 长间隔 \(stalls) 次"
+        decodeTime = 0
+        renderTime = 0
+        shown = 0
+        stalls = 0
+        intervals.removeAll(keepingCapacity:true)
         previous = received
         frames = 0
         lastTick = t
@@ -253,6 +319,18 @@ final class ViewerLink: ObservableObject {
         supportsAppSwitch = false
         supportsPointerModifiers = false
         supportsClarity = false
+        wideRate = false
+        resize?.cancel()
+        displayWidth = nil
+        lastCeiling = nil
+        shown = 0
+        stalls = 0
+        hasPresentation = false
+        lastPresented = 0
+        renderTime = 0
+        decodeTime = 0
+        intervals.removeAll()
+        diagnostics = "等待显示统计"
         ready = false
         applied = nil
         lastImage = nil
@@ -294,19 +372,19 @@ final class ViewerLink: ObservableObject {
     }
 
     private func compatible(_ config: MacStream) -> MacStream {
-        if supportsClarity { return config }
-        return expandedRates ? config.capped(at: .standard) : config.legacy
+        config.compatible(clarity: supportsClarity, wide: wideRate, expanded: expandedRates)
     }
 
     private func sendQuality() {
         if automatic && modern {
-            send(supportsClarity ? [24] + ceiling.packet.dropFirst() : [22,1])
+            lastCeiling = effectiveCeiling
+            send(supportsClarity ? [24] + effectiveCeiling.packet.dropFirst() : [22,1])
         } else { send(quality.packet) }
     }
 
     func setCeiling(_ config: MacStream) {
         guard supportsClarity, automatic else { return }
-        ceiling = config
+        ceiling = compatible(config)
         if applied != nil { sendQuality() }
     }
 
@@ -478,12 +556,15 @@ final class ViewerLink: ObservableObject {
                     supportsAppSwitch = (data.first ?? 0) & 0x80 != 0
                     supportsPointerModifiers = (data.first ?? 0) & 0x40 != 0
                     supportsClarity = (data.first ?? 0) & 0x20 != 0
+                    wideRate = (data.first ?? 0) & 0x10 != 0 && supportsClarity
                     permissions = (data.first ?? 0) & (preferenceKey == nil ? 7 : 15)
                     exchange.permissions = permissions
                     if !modern {
                         modern = true
                         exchange.output = { [weak self] in self?.send(Array($0)) }
                         restorePreferences()
+                        // 新版首次协商按原生上限起步，网络重试沿用用户刚才的选择。
+                        ceiling = compatible(wideRate && !retrying ? .clarity : ceiling)
                         quality = supportsAppSwitch ? compatible(quality) : quality.legacy
                         sendQuality()
                     }
@@ -535,13 +616,16 @@ final class ViewerLink: ObservableObject {
         let decoder = self.decoder
         let limit = supportsClarity ? 3456 : 2560
         decoding.async { [weak self, weak c = connection] in
-            let image = avc ? decoder.decode(data, width: w, height: h, limit: limit) : MacDecoder.jpeg(data, limit: limit)
+            let start = CACurrentMediaTime()
+            let image = avc ? decoder.decodePixels(data, width: w, height: h, limit: limit).map(ViewerFrame.init)
+                            : MacDecoder.jpeg(data, limit: limit).map(ViewerFrame.init)
             let label = avc ? (decoder.hardware ? "H.264 硬解" : "H.264 软解") : "JPEG"
             DispatchQueue.main.async {
                 guard let self, let c, self.connection === c else { return }
                 if let image {
                     self.codec = "\(label)  \(image.width)×\(image.height)"
                     self.frames += 1
+                    self.decodeTime += image.decodedAt - start
                     if self.confirmFrame {
                         self.send([17])
                         self.confirmFrame = false

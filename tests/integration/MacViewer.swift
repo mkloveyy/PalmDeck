@@ -64,8 +64,27 @@ import VideoToolbox
         precondition(!host.curtainAvailable, "一次性配对码不能启用本机黑屏")
         precondition(link.remoteInput, "首次连接默认使用远程输入法")
         let highRate = MacStream(12,60,2560)!
-        precondition(link.modern && link.automatic && link.applied == highRate && link.permissions == 0)
-        precondition(link.supportsClarity && link.ceiling == highRate)
+        precondition(link.modern && link.automatic && link.applied == .clarity && link.permissions == 0)
+        precondition(link.supportsClarity && link.ceiling == .clarity)
+        precondition(link.wideRate)
+        let maxStream = MacStream(30,60,3456)!
+        link.setCeiling(maxStream)
+        wait("30 Mbps 自动档") { link.applied == maxStream }
+        let desktop = host.desktops[1]
+        for index in 0..<8 { desktop.onCapture?(0.004, 100 + Double(index)/50, true) }
+        wait("连续变化降低长边") { link.applied == MacStream(30,60,3024) }
+        wait("静止恢复原生") { link.applied == maxStream }
+        link.matchDisplay(2100)
+        wait("按窗口匹配上限") { link.applied == MacStream(30,60,2560) }
+        link.displayMode = .pixel
+        wait("恢复原始像素") { link.applied == maxStream }
+        let bounds = CGRect(x:0,y:0,width:1000,height:800)
+        let size = CGSize(width:3456,height:2234)
+        let rect = RemoteCanvas.pixelRect(size,in:bounds,scale:2,pan:.zero)
+        precondition(rect.width == 1728 && rect.height == 1117 && rect.midX == 500)
+        let edge = RemoteCanvas.pixelRect(size,in:bounds,scale:2,pan:CGPoint(x:2000,y:-2000))
+        precondition(edge.minX == 0 && edge.maxY == 800)
+        print("PASS 高带宽、窗口匹配及 1:1 平移边界")
         for fps in [30,45,60] {
             let cap = MacStream(15,fps,3456)!
             link.setCeiling(cap)
@@ -298,7 +317,7 @@ import VideoToolbox
         let time = Date().timeIntervalSince(begin)
         precondition(time > 0.85 && time < 3, "250 KB at 2 Mbps took \(time) s")
         print("2 Mbps 实际传输 250 KB 用时",time)
-        for rate in [7,10,12,15] {
+        for rate in [7,10,12,15,20,25,30] {
             let start = Date()
             let image = link.lastImage
             link.send(MacStream(rate,30,2560)!.packet)
@@ -324,10 +343,13 @@ import VideoToolbox
         connect("")
         wait("本次暂停") { link.ready && link.permissions == 15 }
         precondition(!link.syncClipboard && !link.exchange.syncing && !host.macExchange.syncing)
+        link.setCeiling(MacStream(20,45,3024)!)
+        wait("重试前设置上限") { link.applied == MacStream(20,45,3024) }
         host.stop()
         wait("暂停期间断网") { link.retrying && !link.ready }
         host.start()
         wait("自动重试保持暂停") { link.ready && !link.retrying && link.permissions == 9 }
+        precondition(link.applied == MacStream(20,45,3024))
         precondition(link.pauseClipboard && !link.exchange.syncing && !host.macExchange.syncing)
         host.macAccess = 15
         link.close()
@@ -376,7 +398,7 @@ import VideoToolbox
         link.chooseClipboard(false)
         wait("双端停用") { !host.macExchange.syncing && !link.exchange.syncing }
         print("PASS 免码恢复剪贴板、输入法和键盘模式，重连不接管按键，不外发断开期间内容")
-        precondition(link.automatic && link.applied == highRate)
+        precondition(link.automatic && link.applied == .clarity)
         host.macAccess = 15
         wait("手动传输许可独立于自动同步") { link.permissions == 15 && !link.exchange.syncing }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
