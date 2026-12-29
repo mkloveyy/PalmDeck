@@ -153,6 +153,36 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    // 先给所有正在采集的显示器更新过滤器，成功后才允许遮罩扩到整屏。
+    static func prepareCurtain(_ pid: pid_t, desktops: [Desktop], completion: @escaping (Bool) -> Void) {
+        VideoSource.curtainPID = pid
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { content, _ in
+            DispatchQueue.main.async {
+                guard VideoSource.curtainPID == pid, let content,
+                      content.windows.filter({ $0.owningApplication?.processID == pid }).count >= NSScreen.screens.count
+                else { completion(false); return }
+                let group = DispatchGroup()
+                var ok = true
+                for desktop in desktops {
+                    guard !desktop.opening, desktop.choosing == nil else { ok = false; break }
+                    guard let stream = desktop.active else { continue }
+                    if case .window = desktop.source { continue }
+                    guard let filter = desktop.source.filter(in: content) else { ok = false; break }
+                    group.enter()
+                    stream.updateContentFilter(filter) { error in
+                        DispatchQueue.main.async {
+                            if error == nil && desktop.active === stream && VideoSource.curtainPID == pid {
+                                desktop.filter = filter
+                            } else { ok = false }
+                            group.leave()
+                        }
+                    }
+                }
+                group.notify(queue: .main) { completion(ok && VideoSource.curtainPID == pid) }
+            }
+        }
+    }
+
     private func resolveReadyDisplay(_ choice: VideoSource) {
         let session = generation
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { [weak self] content, error in
@@ -336,7 +366,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
             self.fail("未收到所选画面的首帧")
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self, self.active === stream, self.lastFrame !== config,
+            guard let self, self.active === stream, self.filter === filter, self.lastFrame !== config,
                   self.frameLock.withLock({ self.encoding?.config === config }) else { return }
             SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config) { [weak self] sample, _ in
                 guard let pixels = sample?.imageBuffer else { return }

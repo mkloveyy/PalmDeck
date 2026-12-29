@@ -7,7 +7,15 @@ private var captureChecks = 0
 func CGPreflightScreenCaptureAccess() -> Bool { captureChecks += 1; return screenGranted }
 func AXIsProcessTrusted() -> Bool { controlGranted }
 
+enum VideoSource { static var curtainPID: pid_t? }
+final class Desktop {
+    static func prepareCurtain(_ pid: pid_t, desktops: [Desktop], completion: @escaping (Bool) -> Void) {
+        fatalError("测试不得启动真实遮罩")
+    }
+}
 final class Server {
+    var curtainAvailable = false
+    var desktops: [Desktop] = []
     var macAccess: UInt8 = 0
     var macPeer = ""
     var macTrusted = false

@@ -8,6 +8,9 @@ enum VideoSource: Equatable {
     case display(CGDirectDisplayID)
     case window(CGWindowID, pid_t)
 
+    // 仅忽略本次启动的遮罩进程，其他应用的置顶窗口仍须参与命中检查。
+    static var curtainPID: pid_t?
+
     static func windows(_ content: SCShareableContent) -> [SCWindow] {
         content.windows.filter {
             $0.isOnScreen && $0.windowLayer == 0 && $0.frame.width >= 40 && $0.frame.height >= 40 &&
@@ -24,7 +27,11 @@ enum VideoSource: Equatable {
             return SCContentFilter(desktopIndependentWindow: window)
         default:
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else { return nil }
-            return SCContentFilter(display: display, excludingWindows: [])
+            let excluded = Self.curtainPID.map { pid in
+                content.windows.filter { $0.owningApplication?.processID == pid }
+            } ?? []
+            if Self.curtainPID != nil && excluded.isEmpty { return nil }
+            return SCContentFilter(display: display, excludingWindows: excluded)
         }
     }
 
@@ -68,6 +75,7 @@ enum VideoSource: Equatable {
     static func hitsWindow(_ id: CGWindowID, owner: pid_t, bounds: CGRect,
                            point: CGPoint, rows: [[CFString: Any]]) -> Bool {
         for row in rows {
+            if let curtainPID, row[kCGWindowOwnerPID] as? pid_t == curtainPID { continue }
             guard (row[kCGWindowAlpha] as? Double ?? 1) > 0 else { continue }
             guard let frame = rect(row) else { return false }
             guard frame.contains(point) else { continue }

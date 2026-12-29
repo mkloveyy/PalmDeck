@@ -61,6 +61,7 @@ import VideoToolbox
         precondition(!host.macTrusted && host.trusted)
         connect(code)
         wait("注册并收到首帧") { link.paired && link.live && link.lastImage != nil }
+        precondition(!host.curtainAvailable, "一次性配对码不能启用本机黑屏")
         precondition(link.remoteInput, "首次连接默认使用远程输入法")
         let highRate = MacStream(12,60,2560)!
         precondition(link.modern && link.automatic && link.applied == highRate && link.permissions == 0)
@@ -316,6 +317,7 @@ import VideoToolbox
         link.close()
         wait("释放") { !host.macConnected }
         precondition(host.takeStreamStats().map(\.device) == ["手机"])
+        precondition(host.curtainAvailable, "已配对手机单独出画")
         precondition(link.keyboardMode == .local)
         precondition(host.phoneConnected)
         link.pauseClipboard = true
@@ -333,6 +335,7 @@ import VideoToolbox
         connect("")
         wait("免码") { link.live && link.paired && link.lastImage != nil }
         wait("远程权限") { link.permissions == 15 }
+        precondition(host.curtainAvailable, "已配对 Mac 免码重连并出画")
         precondition(link.remoteInput && link.syncClipboard, "已授权免码连接默认使用远程输入法并同步")
         wait("无需二次勾选") { host.macExchange.syncing && link.exchange.syncing }
         host.macAccess = 0
@@ -420,6 +423,7 @@ import VideoToolbox
         precondition(link.permissions == 9 && !link.syncClipboard && !link.remoteInput && link.keyboardMode == .local)
         precondition(!host.macExchange.syncing && !link.exchange.syncing)
         let resumedPhone = phoneConnect()
+        precondition(host.curtainAvailable, "两个免码会话可共享同一遮罩")
         print("PASS Mac 远程输入、自动与手动档、分项授权、窗口及副屏、断线恢复时不采集主屏")
         host.forgetMac()
         wait("单独撤销") { !link.busy && !host.macConnected }
@@ -431,7 +435,7 @@ import VideoToolbox
         resumedPhone.send(content:Data([4,51]),completion:.idempotent)
         wait("Mac 撤销后手机仍可控制") { events.contains("key 51") }
         host.stop()
-        precondition(!host.phoneConnected && !host.macConnected)
+        precondition(!host.phoneConnected && !host.macConnected && !host.curtainAvailable)
         adapter.cancel()
         second.cancel()
         resumedPhone.cancel()

@@ -58,6 +58,11 @@ final class Server {
         set { viewer.access = newValue; viewer.saveClipboardAccess() }
     }
     var macConnected: Bool { viewer.active }
+    var curtainAvailable: Bool {
+        let sessions = [phone, viewer].filter { $0.active }
+        return !sessions.isEmpty && sessions.allSatisfy { $0.canUseCurtain }
+    }
+    var desktops: [Desktop] { [phone.desktop, viewer.desktop] }
     func takeStreamStats() -> [StreamMeter.Sample] {
         [viewer, phone].compactMap { $0.takeStreamStats() }
     }
@@ -185,7 +190,8 @@ private final class PeerSession {
     weak var other: PeerSession?
     var changed: ((Bool) -> Void)?
     var blocked: Bool { attempts >= 5 }
-    private let desktop = Desktop()
+    let desktop = Desktop()
+    var canUseCurtain: Bool { pairedSession && video && !sourceLost && !waitingForSource && sentCodec != nil }
     private var client: NWConnection?
     private(set) var active = false
     var pin = ""

@@ -49,6 +49,11 @@ enum CaptureSourceTest {
         precondition(!hit([[:], target]))
         precondition(hit([[kCGWindowAlpha: 0.0], target]))
         precondition(!hit([row(8, 101, window), target]))
+        VideoSource.curtainPID = 101
+        precondition(hit([row(8, 101, window), target]))
+        precondition(!hit([row(8, 101, window), row(9, 102, window), target]))
+        VideoSource.curtainPID = nil
+        precondition(!hit([row(8, 101, window), target]))
         precondition(!hit([row(6, 100, window), target]))
         precondition(!hit([row(5, 101, window)]))
         precondition(!hit([row(5, 100, window.offsetBy(dx: 1, dy: 0))]))

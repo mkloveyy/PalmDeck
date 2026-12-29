@@ -9,6 +9,14 @@ private let ink = Color(red: 0.035, green: 0.082, blue: 0.098)
 
 final class Host: ObservableObject {
     let server: Server
+    let curtain = PrivacyCurtain()
+    @Published private(set) var curtainPhase = PrivacyCurtain.Phase.off
+
+    func toggleCurtain() {
+        if curtainPhase != .off { curtain.end() }
+        else if connected && !inputOnly && server.curtainAvailable { curtain.begin() }
+    }
+
     private let defaults: UserDefaults
     @Published var macIP: String
     @Published var phoneIP: String
@@ -77,6 +85,17 @@ final class Host: ObservableObject {
         viewerTrusted = server.macTrusted
         trusted = server.trusted
         loadPreferences()
+        curtain.prepare = { [weak self] pid, done in
+            guard let self, self.server.curtainAvailable else { done(false); return }
+            Desktop.prepareCurtain(pid, desktops: self.server.desktops, completion: done)
+        }
+        curtain.localExit = { [weak self] in self?.stop("已从本机退出黑屏并停止共享。") }
+        curtain.cleared = { VideoSource.curtainPID = nil }
+        curtain.changed = { [weak self] error in
+            guard let self else { return }
+            self.curtainPhase = self.curtain.phase
+            if let error { self.message = error }
+        }
         server.status = { [weak self] message, code, connected in
             guard let self else { return }
             self.message = message
@@ -84,6 +103,7 @@ final class Host: ObservableObject {
             let phone = self.viewerIP.isEmpty ? connected : self.server.phoneConnected
             if self.phoneConnected && !phone && !self.canRemember { self.allowSystemSound = false }
             self.phoneConnected = phone
+            if !connected { self.curtain.end() }
             self.connected = connected
             self.updateSharingState()
         }
@@ -157,6 +177,12 @@ final class Host: ObservableObject {
         return active ? "正在开启" : "未共享"
     }
     var statusText: String {
+        switch curtainPhase {
+        case .preparing: return "正在准备黑屏，确认画面过滤成功后才会遮住本机。"
+        case .visible: return "本机黑屏中。本机 Esc 停止共享并请求锁屏。最后一台设备断开时也会请求锁屏。"
+        case .locking: return "正在请求 macOS 锁屏…"
+        case .off: break
+        }
         if let addressIssue { return addressIssue }
         if !message.isEmpty { return message }
         if !canStart { return "在系统设置中允许所需权限。如未更新，请退出重开。" }
@@ -189,6 +215,8 @@ final class Host: ObservableObject {
     func observeLifecycle() {
         guard observations.isEmpty else { return }
         let workspace = NSWorkspace.shared.notificationCenter
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in self?.curtain.end() }.store(in: &observations)
         workspace.publisher(for: NSWorkspace.willSleepNotification)
             .sink { [weak self] _ in self?.willSleep() }.store(in: &observations)
         workspace.publisher(for: NSWorkspace.didWakeNotification)
@@ -390,6 +418,9 @@ struct HostView: View {
                     .onChange(of: host.inputOnly) { host.refresh() }
                 Spacer()
                 if host.connected && !host.inputOnly {
+                    Button(host.curtainPhase == .off ? "本机黑屏" : "退出并锁屏") { host.toggleCurtain() }
+                        .disabled(host.curtainPhase == .locking || (host.curtainPhase == .off && !host.server.curtainAvailable))
+                        .help("限已配对设备免码连接并出画后使用。仅遮挡本机显示，不阻止键鼠输入。退出时会请求锁屏。")
                     Button("实时统计") { showingStats.toggle() }
                         .popover(isPresented: $showingStats) { StreamStatsView(server: host.server) }
                 }
@@ -649,6 +680,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+enum PalmDeckMain {
+    @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().first == CurtainPanel.argument {
+            guard isatty(STDIN_FILENO) == 0 else { return }
+            _ = NSApplication.shared
+            CurtainPanel.run(frames: NSScreen.screens.map(\.frame))
+        }
+        PalmDeckApp.main()
+    }
+}
+
 struct PalmDeckApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject var host = Host()
