@@ -24,6 +24,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var adaptation: VideoAdaptation?
     private var encoderRetry: DispatchWorkItem?
     var macStream: MacStream?
+    var previewOnly = false
     var onEncoded: ((TimeInterval) -> Void)?
     private var saver = false
     private var budget = VideoBudget()
@@ -120,7 +121,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         let choice: VideoSource
         switch kind {
         case 0 where id == 0: choice = .main
-        case 1 where id != 0: choice = .display(id)
+        case 1 where id != 0 && (!previewOnly || id != CGMainDisplayID()): choice = .display(id)
         case 2:
             guard let owner = windowOwners[id] else { completion(false); return }
             choice = .window(id, owner)
@@ -220,7 +221,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private var profile: VideoProfile {
-        VideoProfile(hd: requestedHD, h264: onH264 != nil && encoderRetry == nil, automatic: adaptation, saver: saver, mac: macStream)
+        VideoProfile(hd: requestedHD, h264: onH264 != nil && encoderRetry == nil, automatic: adaptation, saver: saver, mac: macStream, preview: previewOnly)
     }
 
     func configureVideo(h264: Bool, adaptive: Bool, saver: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {

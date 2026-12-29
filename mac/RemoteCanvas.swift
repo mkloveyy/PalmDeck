@@ -162,6 +162,24 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     private var commandClick: NSPoint?
     private var point = NSPoint.zero
     private var wheel = CGPoint.zero
+    private var pendingMove: NSEvent?
+    private func pulse(_ center: CGPoint) {
+        let ring = CAShapeLayer()
+        ring.path = CGPath(ellipseIn: CGRect(x:-10,y:-10,width:20,height:20), transform:nil)
+        ring.position = center
+        ring.strokeColor = NSColor(calibratedRed:0.47,green:0.96,blue:0.81,alpha:1).cgColor
+        ring.fillColor = NSColor.clear.cgColor
+        ring.lineWidth = 2
+        layer?.addSublayer(ring)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
+        let fade = CABasicAnimation(keyPath:"opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.22
+        ring.add(fade,forKey:"click")
+        CATransaction.commit()
+    }
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
 
@@ -289,6 +307,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
         return true
     }
     @objc private func releaseInput() {
+        pendingMove = nil
         stopRouting()
         draggingCanvas = false
         if button != 0 { sendPointer(0) }
@@ -297,6 +316,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     }
     override func resignFirstResponder() -> Bool { releaseInput(); return true }
     private func pointer(_ event: NSEvent, _ value: UInt8) {
+        pendingMove = nil
         let p = convert(event.locationInWindow, from: nil)
         guard button != 0 || picture.frame.contains(p) else { return }
         var flags = event.modifierFlags
@@ -307,10 +327,12 @@ final class RemoteCanvas: NSView, NSTextInputClient {
             if hypot(p.x - start.x, p.y - start.y) > 3 { commandClick = nil }
             else if event.type == .leftMouseUp && button == 1 { flags.insert(.command) }
         }
+        if button == 0 && value != 0 && session?.ready == true { pulse(p) }
         point = p
         sendPointer(value, modifiers: flags)
     }
     override func mouseExited(with event: NSEvent) {
+        pendingMove = nil
         if mode == .full { stopRouting(); inputContext?.discardMarkedText(); unmarkText() }
     }
     private func focusCanvas(_ event: NSEvent) {
@@ -339,7 +361,20 @@ final class RemoteCanvas: NSView, NSTextInputClient {
         pointer(event,0)
     }
     override func rightMouseUp(with event: NSEvent) { pointer(event,0) }
-    override func mouseMoved(with event: NSEvent) { pointer(event,0) }
+    override func mouseMoved(with event: NSEvent) {
+        // 每个事件循环只送最新悬停位置。按键、拖动和滚动仍同步发送。
+        guard button == 0 else { return }
+        let scheduled = pendingMove != nil
+        pendingMove = event
+        guard !scheduled else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let event = self.pendingMove, self.window?.isKeyWindow == true else {
+                self?.pendingMove = nil
+                return
+            }
+            self.pointer(event,0)
+        }
+    }
     override func mouseDragged(with event: NSEvent) {
         if draggingCanvas {
             pan.x += event.deltaX

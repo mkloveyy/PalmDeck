@@ -19,6 +19,20 @@ import VideoToolbox
         let idle = meter.take(device: "Mac", codec: "H.264", outstanding: 0, limit: 3, queued: 0, now: 13)
         precondition(idle.encodeMS == nil && idle.ackMS == nil && idle.sentFPS == 0 && idle.mbps == 0)
         precondition(idle.peakQueue == 2000 && idle.dimensions == first.dimensions)
+        var recovery = DecodeRecovery()
+        precondition(recovery.failed(at:0) && !recovery.failed(at:1))
+        precondition(recovery.tick(at:1) == nil && recovery.tick(at:2) == true)
+        precondition(recovery.tick(at:6) == nil && recovery.tick(at:7) == false)
+        precondition(recovery.tick(at:10) == nil && recovery.tick(at:11) == true)
+        recovery.decoded(at:12)
+        recovery.decoded(at:22)
+        precondition(recovery.failed(at:23) && recovery.tick(at:25) == true)
+        var retries = 0
+        for second in 26...86425 {
+            if recovery.tick(at:Double(second)) == true { retries += 1 }
+        }
+        precondition((1300...1400).contains(retries))
+        print("PASS 模拟 24 小时持续解码失败，退避封顶后仍可重试",retries)
         let phoneKey = P256.Signing.PrivateKey()
         let phone = phoneKey.publicKey.derRepresentation
         d.set(phone,forKey: "trustedXiaomiPublicKey")
@@ -37,7 +51,7 @@ import VideoToolbox
         func wait(_ label: String, _ condition: () -> Bool) {
             let end = Date().addingTimeInterval(7)
             while !condition() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-            precondition(condition(), "\(label) \(link.message)")
+            precondition(condition(), "\(label) \(link.message) \(link.displayMode) auto=\(link.automatic) \(String(describing:link.applied))")
         }
         func connect(_ pin: String) {
             link.connect(host:"127.0.0.1",local:"127.0.0.1",code:pin,remember:true,port:port)
@@ -61,6 +75,7 @@ import VideoToolbox
         precondition(!host.macTrusted && host.trusted)
         connect(code)
         wait("注册并收到首帧") { link.paired && link.live && link.lastImage != nil }
+        precondition(!link.supportsPreview)
         precondition(!host.curtainAvailable, "一次性配对码不能启用本机黑屏")
         precondition(link.remoteInput, "首次连接默认使用远程输入法")
         let highRate = MacStream(12,60,2560)!
@@ -342,6 +357,8 @@ import VideoToolbox
         link.pauseClipboard = true
         connect("")
         wait("本次暂停") { link.ready && link.permissions == 15 }
+        precondition(link.displayMode == .pixel && link.automatic && link.ceiling == highRate, "首次注册后也能恢复画质")
+        link.chooseDisplay(.fit)
         precondition(!link.syncClipboard && !link.exchange.syncing && !host.macExchange.syncing)
         link.setCeiling(MacStream(20,45,3024)!)
         wait("重试前设置上限") { link.applied == MacStream(20,45,3024) }
@@ -357,6 +374,10 @@ import VideoToolbox
         connect("")
         wait("免码") { link.live && link.paired && link.lastImage != nil }
         wait("远程权限") { link.permissions == 15 }
+        precondition(link.automatic && link.ceiling == MacStream(20,45,3024))
+        link.chooseDisplay(.pixel)
+        link.setQuality(MacStream(14,45,3024)!)
+        wait("设置配对固定档") { link.applied == MacStream(14,45,3024) }
         precondition(host.curtainAvailable, "已配对 Mac 免码重连并出画")
         precondition(link.remoteInput && link.syncClipboard, "已授权免码连接默认使用远程输入法并同步")
         wait("无需二次勾选") { host.macExchange.syncing && link.exchange.syncing }
@@ -398,7 +419,10 @@ import VideoToolbox
         link.chooseClipboard(false)
         wait("双端停用") { !host.macExchange.syncing && !link.exchange.syncing }
         print("PASS 免码恢复剪贴板、输入法和键盘模式，重连不接管按键，不外发断开期间内容")
-        precondition(link.automatic && link.applied == .clarity)
+        precondition(!link.automatic && link.applied == MacStream(14,45,3024) && link.displayMode == .pixel)
+        link.changeMode(automatic:true)
+        wait("恢复配对自动上限") { link.applied == MacStream(20,45,3024) }
+        print("PASS 免码重连恢复独立的固定档、自动上限和显示模式")
         host.macAccess = 15
         wait("手动传输许可独立于自动同步") { link.permissions == 15 && !link.exchange.syncing }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -424,11 +448,32 @@ import VideoToolbox
         wait("撤销可选权限") { link.permissions == 0 }
         link.listSources()
         wait("枚举屏幕和窗口") { link.sources.count == 3 }
+        precondition(link.supportsPreview)
+        link.preview(link.sources[2])
+        precondition(link.previewSource == nil)
+        link.preview(link.sources[1])
+        wait("副屏独立出画") { link.previewImage != nil && host.desktops.count == 3 }
+        precondition(link.source == .main && link.ready && host.curtainAvailable)
+        link.preview(nil)
+        wait("仅关闭副屏") { link.previewImage == nil && host.desktops.count == 2 }
+        if Desktop.testAVC != nil {
+            wait("等候发送窗口空闲") { host.takeStreamStats().first?.outstanding == 0 }
+            precondition(desktop.corruptFrame())
+            wait("模拟解码失败转 JPEG") { !link.recoveryNote.isEmpty && link.lastImage?.bitmap != nil }
+            wait("自动重试恢复 H.264") { link.recoveryNote.isEmpty && link.lastImage?.pixels != nil }
+            precondition(link.history.count > 0 && link.ready)
+            print("PASS 实际错误码流 → JPEG → H.264 恢复，主会话未断开")
+        }
+        link.send([25,0,0,0,99])
+        wait("拒绝未列出的副屏") { link.message.contains("副屏不可用") && host.desktops.count == 2 }
+        link.preview(link.sources[1])
+        wait("再次预览") { link.previewImage != nil }
         for choice in link.sources.dropFirst() {
             link.keyboardMode = .full
             link.select(choice)
             precondition(link.keyboardMode == .local)
             wait("选源解码") { link.source == choice && link.ready }
+            precondition(link.previewSource == nil && link.previewImage == nil && host.desktops.count == 2)
             precondition(link.canSwitchApps == (choice.kind != 2))
             link.input([13,49,4])
             wait("恢复控制") { events.contains("shortcut 49 4") }

@@ -38,6 +38,7 @@ final class SystemSound {
 final class Desktop {
     static var testAVC: Data?
     var macStream: MacStream?
+    var previewOnly = false
     var canPrepareFrame: (() -> Bool)?
     var onCapture: ((Double,Double,Bool) -> Void)?
     var onEncoded: ((TimeInterval) -> Void)?
@@ -61,7 +62,7 @@ final class Desktop {
     func setHD(_ enabled: Bool, completion: @escaping (Bool) -> Void) { completion(enabled) }
     func configureVideo(h264: Bool, adaptive: Bool, saver: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {
         if macStream != nil {
-            if !h264 { frame?(picture + Data(count: max(0,250000 - picture.count))) }
+            if !h264 { avc = nil; frame?(picture + Data(count: max(0,250000 - picture.count))) }
             else if let packet = Self.testAVC, avc == nil {
                 avc = onH264
                 if !waitingForSource {
@@ -82,6 +83,7 @@ final class Desktop {
             frame?(picture)
         }
     }
+    func corruptFrame() -> Bool { avc?(Data([0,0,1]),640,360,false) ?? false }
     func acknowledgeFrame(elapsed: TimeInterval) {
         if pending {
             guard elapsed >= 0, avc?(delta,1920,1080,false) == true else { finish("未能根据 ACK 恢复传输") }

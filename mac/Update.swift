@@ -8,7 +8,7 @@ enum UpdateError: String, LocalizedError {
     case archive = "安装包或校验文件不符合要求，已停止更新。"
     case signing = "应用身份或版本不匹配，请前往发布页核对安装包。"
     case manual = "无法自动安装，请从发布页下载并手动更新。"
-    case sharing = "请先停止共享或取消唤醒恢复，再安装更新。"
+    case sharing = "请先断开远控、停止共享或取消唤醒恢复，再安装更新。"
     var errorDescription: String? { rawValue }
 }
 

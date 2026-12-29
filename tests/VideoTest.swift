@@ -36,6 +36,23 @@ enum VideoTest {
 
     static func main() throws {
         checkOrientation()
+        let preview = VideoProfile(hd:false,h264:false,preview:true)
+        precondition(preview.fps == 3 && preview.longest == 960 && preview.bitrate == 800_000)
+        var trend = MacAdaptation()
+        for i in 0...12 {
+            precondition(trend.sample(elapsed:0.028,bytes:2000,queued:0,now:Double(i)/60) == nil)
+        }
+        for i in 1...4 {
+            precondition(trend.sample(elapsed:0.115,bytes:2000,queued:0,now:1+Double(i)/60) == nil)
+        }
+        precondition(trend.sample(elapsed:0.115,bytes:2000,queued:0,now:1.1)?.mbps == 10)
+        for i in 1...100 {
+            precondition(trend.sample(elapsed:0.115,bytes:2000,queued:0,now:10+Double(i)/60) == nil)
+        }
+        var queueControl = MacAdaptation()
+        for _ in 0..<5 { _ = queueControl.sample(elapsed:0.04,bytes:2000,queued:110000,now:1) }
+        precondition(queueControl.current.mbps == 10)
+        print("PASS Mac 延迟持续升高、队列提前降档、空闲后重新学习基线")
         var mac = MacAdaptation()
         for _ in 0..<20 { precondition(mac.sample(elapsed: 0.23, bytes: 250000, queued: 0, now: 0) == nil) }
         for step in 0..<4 {

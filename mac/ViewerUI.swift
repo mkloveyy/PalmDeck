@@ -7,10 +7,15 @@ private let accent = Color(red: 0.47, green: 0.96, blue: 0.81)
 final class ViewerController: NSObject, ObservableObject, NSWindowDelegate {
     let link = ViewerLink()
     private var window: NSWindow?
+    private var previewWindow: NSWindow?
+    private var previewState: AnyCancellable?
     private var state: AnyCancellable?
     private var busy: AnyCancellable?
     override init() {
         super.init()
+        previewState = link.$previewSource.receive(on:DispatchQueue.main).sink { [weak self] _ in
+            self?.showPreview()
+        }
         busy = link.$busy.sink { [weak self] _ in self?.objectWillChange.send() }
         state = link.$live.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] live in
             guard let self else { return }
@@ -41,9 +46,100 @@ final class ViewerController: NSObject, ObservableObject, NSWindowDelegate {
         window.center()
         window.makeKeyAndOrderFront(nil)
     }
+    private func showPreview() {
+        guard let source = link.previewSource else { previewWindow?.close(); return }
+        let panel = previewWindow ?? NSWindow(contentRect:NSRect(x:0,y:0,width:740,height:460),
+            styleMask:[.titled,.resizable,.closable,.miniaturizable],backing:.buffered,defer:false)
+        panel.title = source.title + " · 只读预览"
+        if previewWindow == nil {
+            panel.isReleasedWhenClosed = false
+            panel.delegate = self
+            panel.contentView = NSHostingView(rootView: DisplayPreview(link:link))
+            panel.center()
+            previewWindow = panel
+        }
+        panel.orderFront(nil)
+    }
     func windowWillClose(_ notification: Notification) {
+        if let closing = notification.object as? NSWindow, closing === previewWindow {
+            previewWindow = nil
+            if link.previewSource != nil { link.preview(nil) }
+            return
+        }
         window = nil
         if link.busy { link.close() }
+    }
+}
+
+private struct DisplayPreview: View {
+    @ObservedObject var link: ViewerLink
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image = link.previewImage {
+                Image(decorative:image,scale:1).resizable().scaledToFit()
+            } else { Text("等待副屏画面…").foregroundStyle(.white) }
+        }.frame(minWidth:320,minHeight:200)
+    }
+}
+
+private struct PerformanceView: View {
+    @ObservedObject var link: ViewerLink
+
+    private func chart(_ title: String, _ unit: String, _ tint: Color,
+                       value: @escaping (ViewerSample) -> Double?) -> some View {
+        let points = link.history
+        let peak = points.compactMap(value).max() ?? 0
+        let latest = points.last.flatMap(value)
+        return VStack(spacing: 5) {
+            HStack(alignment:.firstTextBaseline) {
+                Text(title).font(.callout)
+                Text(latest.map { String(format:"%.1f ",$0) + unit } ?? "—")
+                    .font(.headline).foregroundStyle(tint)
+                Spacer()
+                Text(String(format:"峰值 %.1f",peak)).font(.caption).foregroundStyle(.secondary)
+            }
+            Canvas { context, size in
+                guard let end = points.last?.time else { return }
+                var path = Path()
+                var last = -Double.infinity
+                for sample in points {
+                    guard let v = value(sample) else { last = -.infinity; continue }
+                    let x = size.width * (1 - (end - sample.time) / 60)
+                    let y = 3 + (size.height - 6) * (1 - v / max(1,peak))
+                    let point = CGPoint(x:x,y:y)
+                    if sample.time - last > 2 { path.move(to:point) } else { path.addLine(to:point) }
+                    last = sample.time
+                    context.fill(Path(ellipseIn:CGRect(x:x-1.5,y:y-1.5,width:3,height:3)),with:.color(tint))
+                }
+                context.stroke(path,with:.color(tint),lineWidth:1.6)
+            }.frame(height:40).padding(.horizontal,4)
+                .background(Color.white.opacity(0.055),in:RoundedRectangle(cornerRadius:6))
+        }
+    }
+
+    var body: some View {
+        let displayed = link.history.last?.displayed
+        let gaps = link.history.reduce(0) { $0 + $1.gaps }
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Text("最近 60 秒").font(.headline)
+                Text(link.indicator).font(.caption).foregroundStyle(accent)
+                Spacer()
+                Text("长间隔 \(gaps) 次").foregroundStyle(gaps > 0 ? Color.orange : accent)
+            }
+            chart(displayed == true ? "显示帧率" : "解码帧率", "fps", accent) {
+                $0.displayed == displayed ? $0.fps : nil
+            }
+            chart("接收速率","Mbps",.cyan) { $0.mbps }
+            chart("往返延迟","ms",.orange) { $0.rtt }
+            Divider()
+            Text(link.diagnostics).font(.caption).fixedSize(horizontal:false,vertical:true)
+            if !link.recoveryNote.isEmpty { Text(link.recoveryNote).foregroundStyle(.orange) }
+            Text("静止时低帧率正常。长间隔统计显示间隔超过 80 ms 的次数，排除无操作的长时间静止。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }.monospacedDigit().padding(18).frame(width:386)
+            .background(Color(red:0.035,green:0.082,blue:0.098)).preferredColorScheme(.dark)
     }
 }
 
@@ -112,7 +208,7 @@ private struct StreamChooser: View {
             }
             if details {
                 Divider()
-                Picker("显示",selection:$link.displayMode) {
+                Picker("显示",selection:Binding(get:{ link.displayMode },set:link.chooseDisplay)) {
                     ForEach(ViewerLink.DisplayMode.allCases,id: \.self) { mode in Text(mode.rawValue).tag(mode) }
                 }.pickerStyle(.segmented)
                 if link.displayMode == .pixel {
@@ -158,6 +254,10 @@ struct ViewerSetup: View {
             }
             Divider()
             StreamChooser(link: link)
+            if code.isEmpty && !link.busy {
+                Text("免码连接会恢复这台主机的画质和显示方式。本次手动选择画质优先。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if !link.message.isEmpty { Text(link.message).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             if link.live {
                 Button("返回远程桌面") { controller.show() }.buttonStyle(.borderedProminent)
@@ -283,17 +383,25 @@ private struct SourceChooser: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(link.sources, id: \.self) { item in
-                        Button {
-                            link.select(item)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Image(systemName: item.kind == 2 ? "macwindow" : "display")
-                                Text(item.title).lineLimit(1).truncationMode(.middle)
-                                Spacer()
-                                if item == link.source && link.ready { Image(systemName: "checkmark").foregroundStyle(accent) }
-                            }.padding(6).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help(item.title)
+                        HStack {
+                            Button {
+                                link.select(item)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Image(systemName: item.kind == 2 ? "macwindow" : "display")
+                                    Text(item.title).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    if item == link.source && link.ready { Image(systemName: "checkmark").foregroundStyle(accent) }
+                                }.padding(6).contentShape(Rectangle())
+                            }.buttonStyle(.plain).help(item.title)
+                            if item.kind == 1 && link.supportsPreview && link.source.kind == 0 && link.ready {
+                                Button(link.previewSource == item ? "关闭预览" : "独立预览") {
+                                    link.preview(link.previewSource == item ? nil : item)
+                                    dismiss()
+                                }.help("同时查看一个副屏，最多 3 fps。要操作副屏，请点显示器名称切换。")
+                            }
+                        }
                     }
                 }
             }
@@ -304,6 +412,7 @@ private struct SourceChooser: View {
 
 private struct ViewerSession: View {
     @ObservedObject var link: ViewerLink
+    @State private var performance = false
     @State private var adjusting = false
     @State private var selecting = false
     @State private var sharing = false
@@ -390,7 +499,13 @@ private struct ViewerSession: View {
                 }
             HStack(spacing: 12) {
                 Image(systemName: link.paired ? "checkmark.shield.fill" : "lock.fill").foregroundStyle(accent)
-                Text(link.stats).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                Button { performance.toggle() } label: {
+                    HStack(spacing:5) {
+                        Image(systemName:"chart.xyaxis.line").foregroundStyle(link.recoveryNote.isEmpty ? accent : Color.orange)
+                        Text(link.stats).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).help("查看最近 60 秒的帧率、接收速率和往返延迟")
+                    .popover(isPresented:$performance) { PerformanceView(link:link) }
                 Spacer()
                 Picker("画质", selection: Binding(get: { link.automatic }, set: { link.changeMode(automatic: $0) })) {
                     Text("自动").tag(true)
