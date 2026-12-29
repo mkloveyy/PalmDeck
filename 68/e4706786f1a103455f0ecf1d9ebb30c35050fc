@@ -1,0 +1,16 @@
+README.en.md
+  h_435fd03d69811c 3,13,38,127,157
+README.md
+  h_435fd03d69811c 7,47,70,76,175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "68e4706786f1a103455f0ecf1d9ebb30c35050fc",
+  "prompts": {},
+  "humans": {
+    "h_435fd03d69811c": {
+      "author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
