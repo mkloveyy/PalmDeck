@@ -56,7 +56,24 @@ import VideoToolbox
         precondition(link.remoteInput, "首次连接默认使用远程输入法")
         let highRate = MacStream(12,60,2560)!
         precondition(link.modern && link.automatic && link.applied == highRate && link.permissions == 0)
-        link.changeMode(automatic: false)
+        precondition(link.supportsClarity && link.ceiling == highRate)
+        for fps in [30,45,60] {
+            let cap = MacStream(15,fps,3456)!
+            link.setCeiling(cap)
+            wait("热调自动上限") { link.automatic && link.applied == cap }
+            link.setQuality(MacStream(14,fps,3024)!)
+            wait("热调固定档") { !link.automatic && link.applied == MacStream(14,fps,3024) }
+            link.changeMode(automatic:true)
+            wait("恢复自动上限") { link.applied == cap && link.ready && link.paired }
+        }
+        link.changeMode(automatic:false)
+        wait("恢复固定档") { link.applied == MacStream(14,60,3024) }
+        link.changeMode(automatic:true)
+        link.setCeiling(.native)
+        link.setCeiling(highRate)
+        wait("快速切换后应用最后的上限") { link.applied == highRate && link.ready }
+        print("PASS 同一 Mac 会话 3456 自动及 3024 固定热切换、30/45/60 帧与各自上限恢复")
+        link.setQuality(highRate)
         precondition(link.quality == link.applied)
         link.setQuality(highRate.legacy)
         wait("固定 45 帧") { link.applied == highRate.legacy }
@@ -263,7 +280,7 @@ import VideoToolbox
         let time = Date().timeIntervalSince(begin)
         precondition(time > 0.85 && time < 3, "250 KB at 2 Mbps took \(time) s")
         print("2 Mbps 实际传输 250 KB 用时",time)
-        for rate in [7,10,12] {
+        for rate in [7,10,12,15] {
             let start = Date()
             let image = link.lastImage
             link.send(MacStream(rate,30,2560)!.packet)

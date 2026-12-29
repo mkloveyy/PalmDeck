@@ -49,14 +49,18 @@ final class ViewerController: NSObject, ObservableObject, NSWindowDelegate {
 
 private struct StreamChooser: View {
     @ObservedObject var link: ViewerLink
-    private var stream: MacStream { link.quality }
-    private var presets: [(String,Int,Int,Int)] {
-        var options = [("省流",2,15,1920),("开发",4,20,2560),("办公",7,30,2560),("高清",10,45,2560)]
-        if link.expandedRates { options.append(("高帧",12,60,2560)) }
+    private var autoLimit: Bool { link.automatic && link.supportsClarity }
+    private var stream: MacStream { autoLimit ? link.ceiling : link.quality }
+    private var maxRate: Int { link.supportsClarity ? 15 : (link.expandedRates ? 12 : 10) }
+    private var presets: [(String,MacStream)] {
+        var options: [(String,MacStream)] = [("省流",MacStream(2,15,1920)!),("开发",MacStream(4,20,2560)!),
+                                            ("办公",.office),("高清",MacStream.standard.legacy)]
+        if link.expandedRates { options.append(("高帧",.standard)) }
+        if link.supportsClarity { options.append(("原生",.native)) }
         return options
     }
     private func apply(_ config: MacStream) {
-        link.setQuality(config)
+        if autoLimit { link.setCeiling(config) } else { link.setQuality(config) }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -64,34 +68,39 @@ private struct StreamChooser: View {
                 Toggle("自动画质", isOn: Binding(get: { link.automatic }, set: { link.changeMode(automatic: $0) }))
                     .toggleStyle(.switch).disabled(link.live && !link.modern)
                 Spacer()
-                Text(link.automatic ? (link.expandedRates ? "2–12 Mbps · 最高 60 fps" : "2–10 Mbps · 最高 45 fps") : "固定上限").foregroundStyle(.secondary)
+                if autoLimit {
+                    Text("上限 \(stream.mbps) Mbps · \(stream.fps) fps").foregroundStyle(.secondary)
+                } else {
+                    Text(link.automatic ? (link.expandedRates ? "2–12 Mbps · 最高 60 fps" : "2–10 Mbps · 最高 45 fps") : "固定上限").foregroundStyle(.secondary)
+                }
             }
             HStack {
-                ForEach(presets, id: \.1) { label, rate, fps, width in
-                    let preset = MacStream(rate,fps,width)!
+                ForEach(presets, id: \.0) { label, preset in
+                    let selected = (autoLimit || !link.automatic) && stream == preset
                     Button { apply(preset) } label: {
                         VStack(spacing: 4) {
                             Text(label).bold()
-                            Text("\(rate) Mbps").font(.caption)
+                            Text("\(preset.mbps) Mbps").font(.caption)
                         }.frame(maxWidth: .infinity).padding(.vertical, 8)
-                          .background(!link.automatic && stream == preset ? accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
-                          .foregroundStyle(!link.automatic && stream == preset ? Color.black : .white)
+                          .background(selected ? accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                          .foregroundStyle(selected ? Color.black : .white)
                     }.buttonStyle(.plain)
                 }
             }
-            if !link.automatic {
+            if autoLimit || !link.automatic {
                 HStack {
                     Picker("画面长边", selection: Binding(get: { stream.width }, set: { apply(MacStream(stream.mbps,stream.fps,$0)!) })) {
-                        ForEach([1280,1600,1920,2560],id: \.self) { Text(String($0)+" px").tag($0) }
+                        ForEach(MacStream.widths.filter { link.supportsClarity || $0 <= 2560 },id: \.self) { Text(String($0)+" px").tag($0) }
                     }
                     Picker("帧率", selection: Binding(get: { stream.fps }, set: { apply(MacStream(stream.mbps,$0,stream.width)!) })) {
                         ForEach(link.expandedRates ? [15,20,24,30,45,60] : [15,20,24,30,45],id: \.self) { Text("\($0) fps").tag($0) }
                     }
                 }
                 Stepper("发送上限  \(stream.mbps) Mbps", value: Binding(get: { stream.mbps },
-                    set: { apply(MacStream($0,stream.fps,stream.width)!) }), in: 1...(link.expandedRates ? 12 : 10))
+                    set: { apply(MacStream($0,stream.fps,stream.width)!) }), in: 1...maxRate)
             }
-            Text(link.automatic ? "根据网络状况降档或恢复。选择任一档位可手动调节。" : "网络封装和重传会增加实际流量。")
+            Text(autoLimit ? "选择预设或调整上限，网络拥塞时自动降档，恢复后不超过所选上限。" :
+                 (link.automatic ? "根据网络状况降档或恢复。选择任一档位可手动调节。" : "网络封装和重传会增加实际流量。"))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

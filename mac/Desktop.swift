@@ -204,7 +204,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
 
     static func configuration(size: CGSize, pixelScale: CGFloat, profile: VideoProfile) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
-        let scale = min(pixelScale, profile.longest / max(size.width, size.height))
+        let scale = min(pixelScale, profile.longest / max(size.width, size.height),
+                        2560 / min(size.width, size.height))
         config.width = max(2, Int((size.width * scale / 2).rounded()) * 2)
         config.height = max(2, Int((size.height * scale / 2).rounded()) * 2)
         config.minimumFrameInterval = CMTime(value: 1, timescale: profile.fps)

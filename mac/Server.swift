@@ -189,7 +189,7 @@ private final class PeerSession {
         let mask: UInt8 = pairedSession && macTrusted ? access : 0
         allowSystemSound = mask & 4 != 0
         exchange.permissions = mask
-        send(Data([25, mask | 0xc0])) // 0x80 连续切换应用，0x40 鼠标组合键
+        send(Data([25, mask | 0xe0])) // 0x80 连续切换应用，0x40 鼠标组合键，0x20 原生清晰及自动上限
     }
 
     private func apply(_ settings: MacStream) {
@@ -404,12 +404,12 @@ private final class PeerSession {
 
     private func next() {
         read(1) { tag in
-            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7, 4, 1, 2]
+            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7, 4, 1, 2, 4]
             let kind = Int(tag[0])
             guard sizes.indices.contains(kind), kind != 0, kind <= 10 || self.extended,
                   kind <= 17 || self.features,
                   kind < 21 || self.fromMac,
-                  !self.fromMac || [1,2,3,4,7,9,13,15,18,21].contains(kind) || (self.modern && [11,12,14,17,22,23].contains(kind)) else {
+                  !self.fromMac || [1,2,3,4,7,9,13,15,18,21].contains(kind) || (self.modern && [11,12,14,17,22,23,24].contains(kind)) else {
                 self.disconnect(); return
             }
             if sizes[kind] == 0 {
@@ -439,16 +439,16 @@ private final class PeerSession {
             self.read(sizes[kind]) { body in
                 func number(_ i: Int) -> Int { Int(body[i]) * 256 + Int(body[i+1]) }
                 switch kind {
-                case 21:
+                case 21, 24:
                     guard let settings = MacStream(Int(body[0]), Int(body[1]), number(2)) else {
                         self.disconnect(); return
                     }
-                    self.adaptiveMac = nil
+                    self.adaptiveMac = kind == 24 ? MacAdaptation(ceiling: settings) : nil
                     self.apply(settings)
                 case 22:
                     guard body == [1] else { self.disconnect(); return }
                     self.adaptiveMac = MacAdaptation()
-                    self.apply(MacAdaptation().current)
+                    self.apply(.standard)
                 case 23:
                     let n = number(0)
                     guard (5...32773).contains(n) else { self.disconnect(); return }
