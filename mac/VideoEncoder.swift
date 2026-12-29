@@ -57,8 +57,10 @@ struct VideoProfile: Equatable {
     let fps: Int32
     let bitrate: Int
     let jpegQuality: Double
+    let macVideo: Bool
 
     init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil, saver: Bool = false, mac: MacStream? = nil) {
+        macVideo = mac != nil
         self.hd = hd
         self.h264 = h264
         if let mac {
@@ -136,8 +138,11 @@ final class VideoEncoder {
         }
         // 向编码器请求短时码率限制。部分硬件不支持，外层仍按实际字节数调度。
         if lowDelay {
+            // Mac 会按档位逐片发送。收紧大帧突发预算，手机仍用原参数。
+            let window = profile.macVideo ? 0.22 : 0.5
+            let bytes = Double(profile.bitrate) / 8 * (profile.macVideo ? window : 1)
             _ = VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_DataRateLimits,
-                                     value: [Double(profile.bitrate) / 8, 0.5] as CFArray)
+                                     value: [bytes, window] as CFArray)
         }
         guard VTCompressionSessionPrepareToEncodeFrames(encoder) == noErr else {
             VTCompressionSessionInvalidate(encoder)
@@ -160,7 +165,35 @@ final class VideoEncoder {
             }
         // 串行等这一帧返回，避免编码器囤积过期画面。这里不占用 UI 或网络队列。
         guard status == noErr, VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) == noErr,
-              let sample = output.sample, let block = sample.dataBuffer, let format = sample.formatDescription,
+              let sample = output.sample else { return nil }
+        return packet(sample)
+    }
+
+    typealias Packet = (data: Data, key: Bool)
+    enum Result { case encoded(Packet), dropped, failed }
+
+    // Mac 在串行采集队列提交，回调按解码顺序回到同一队列。旧流释放后不再输出。
+    func submit(_ pixels: CVPixelBuffer, queue: DispatchQueue, completion: @escaping (Result) -> Void) {
+        let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixels,
+            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), duration: duration,
+            frameProperties: nil, infoFlagsOut: nil) { [weak self] status, flags, sample in
+                queue.async {
+                    guard let self else { return }
+                    if status != noErr { completion(.failed) }
+                    else if flags.contains(.frameDropped) { completion(.dropped) }
+                    else if let sample, let packet = self.packet(sample) { completion(.encoded(packet)) }
+                    else { completion(.failed) }
+                }
+            }
+        if status != noErr { queue.async { completion(.failed) } }
+    }
+
+    func flush() {
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+    }
+
+    private func packet(_ sample: CMSampleBuffer) -> Packet? {
+        guard let block = sample.dataBuffer, let format = sample.formatDescription,
               (1...6 * 1024 * 1024).contains(CMBlockBufferGetDataLength(block)) else { return nil }
         var avcc = Data(count: CMBlockBufferGetDataLength(block))
         guard avcc.withUnsafeMutableBytes({ bytes in
@@ -221,7 +254,37 @@ final class VideoEncoder {
 struct MacAdaptation {
     private let steps: [MacStream]
     private var state: VideoAdaptation
-    var current: MacStream { steps[state.level] }
+    private let compute: [MacStream]
+    private var index = 0
+    private var encodeSum = 0.0
+    private var count = 0
+    private var adjusted = -Double.infinity
+    var current: MacStream { steps[state.level].capped(at: compute[index]) }
+
+    // 两帧并行，不能用单帧延迟直接推断吞吐量。只在持续超出两个帧周期后降档。
+    mutating func recordEncode(_ seconds: Double) {
+        guard seconds > 0, seconds.isFinite else { return }
+        encodeSum += min(seconds, 0.25)
+        count += 1
+    }
+
+    private mutating func adjustEncoder(now: Double) {
+        guard count >= 24 else { return }
+        let mean = encodeSum / Double(count)
+        count = 0
+        encodeSum = 0
+        guard now - adjusted >= 3 else { return }
+        if mean * Double(current.fps) > 2.05,
+           let lower = compute.indices.first(where: {
+               $0 > index && steps[state.level].capped(at: compute[$0]) != current
+           }) {
+            index = lower
+        } else if index > 0, now - adjusted >= 15, current == compute[index],
+                  mean * Double(compute[index-1].fps) < 1.55 {
+            index -= 1
+        } else { return }
+        adjusted = now
+    }
 
     init(ceiling: MacStream = .standard) {
         // 高分屏先降低帧率。裁剪到用户上限后合并重复档位，避免无效重配。
@@ -233,6 +296,13 @@ struct MacAdaptation {
             let step = level.capped(at: ceiling)
             if levels.last != step { levels.append(step) }
         }
+        // 编码吃紧时保留码率。先降帧，再逐档缩放，禁止超过用户选的上限。
+        var limits = [ceiling]
+        for (fps, width) in [(45,3456),(45,3024),(45,2560),(30,2560),(30,1920),(20,1920),(15,1280)] {
+            let next = MacStream(ceiling.mbps,fps,width)!.capped(at: ceiling)
+            if limits.last != next { limits.append(next) }
+        }
+        compute = limits
         steps = levels
         state = VideoAdaptation(level: levels.count - 1)
     }
@@ -242,8 +312,12 @@ struct MacAdaptation {
         let perSecond = Double(current.mbps * 125000)
         let delay = max(0.001, elapsed - Double(bytes) / perSecond, Double(queued) / perSecond)
         // Mac 从最高档起步，降档后按相同的延迟和冷却条件逐级恢复。
-        guard state.acknowledge(delay, ceiling: steps.count - 1, now: now) else { return nil }
-        return current
+        let before = current
+        if state.acknowledge(delay, ceiling: steps.count - 1, now: now) {
+            encodeSum = 0
+            count = 0
+        } else { adjustEncoder(now: now) }
+        return before == current ? nil : current
     }
 }
 
@@ -251,13 +325,88 @@ struct MacAdaptation {
 // 只在队列清空且确认稳定时扩窗，积压或长延迟立即恢复两帧。
 struct MacFrameWindow {
     private var healthy = 0
-    var limit: Int { healthy >= 4 ? 3 : 2 }
+    var limit: Int { healthy >= 12 ? 4 : (healthy >= 4 ? 3 : 2) }
+
+    // 已排队数据超过约 40 ms 的发送量时，暂缓下一帧。首帧必须能独立启动。
+    func canSend(outstanding: Int, queued: Int, mbps: Int) -> Bool {
+        outstanding == 0 || (outstanding < limit && queued <= mbps * 5000)
+    }
     mutating func observe(fps: Int, elapsed: Double, queued: Int) {
         let frames = elapsed * Double(fps)
-        guard fps >= 45, queued == 0, elapsed <= 0.067, frames >= 1.7 else {
+        guard fps >= 45, queued == 0, elapsed < 0.080, frames >= 1.7 else {
             healthy = 0
             return
         }
-        if frames > 2 { healthy = min(4, healthy + 1) }
+        if fps == 60 && frames > 3 && elapsed <= 0.067 { healthy = min(12, healthy + 1) }
+        else if frames > 2 { healthy = min(4, healthy + 1) }
+        else { healthy = min(4, healthy) }
+    }
+}
+
+// 仅 Mac 使用。encode / 回调都在 frames 上，Desktop 负责限制总共两个在途或待发送帧。
+final class MacPipeline {
+    private let queue: DispatchQueue
+    private let profile: VideoProfile
+    private var encoder: VideoEncoder?
+    private var outstanding = 0
+    private var dropped = 0
+    private var broken = false
+    private var fallback = false
+    private var flushWork: DispatchWorkItem?
+
+    init(queue: DispatchQueue, profile: VideoProfile) {
+        self.queue = queue
+        self.profile = profile
+    }
+
+    func encode(_ pixels: CVPixelBuffer, done: @escaping (VideoEncoder.Result) -> Void) {
+        guard !broken else { done(.dropped); return }
+        if encoder == nil {
+            encoder = VideoEncoder(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels),
+                                   profile: profile, lowDelay: !fallback)
+        }
+        guard let active = encoder else {
+            if fallback { done(.failed); return }
+            fallback = true
+            encode(pixels, done: done)
+            return
+        }
+        outstanding += 1
+        active.submit(pixels, queue: queue) { [weak self] result in
+            guard let self else { return }
+            self.outstanding -= 1
+            self.flushWork?.cancel()
+            self.flushWork = nil
+            if self.outstanding > 0 { self.armFlush() }
+            switch self.broken ? .failed : result {
+            case .encoded:
+                self.dropped = 0
+                done(result)
+            case .dropped where self.dropped < 5:
+                self.dropped += 1
+                done(.dropped)
+            default:
+                // 丢失参考链时，从新的 IDR 开始。重试期间旧会话的回调不能混入。
+                self.broken = true
+                guard self.outstanding == 0 else { done(.dropped); return }
+                self.broken = false
+                self.encoder = nil
+                if self.fallback { done(.failed) }
+                else { self.fallback = true; self.encode(pixels, done: done) }
+            }
+        }
+        armFlush()
+    }
+
+    private func armFlush() {
+        // 某些硬件会保留尾帧。只有长时间未出帧才要求排空，不对每帧同步等待。
+        if flushWork == nil {
+            let task = DispatchWorkItem { [weak self] in
+                self?.flushWork = nil
+                self?.encoder?.flush()
+            }
+            flushWork = task
+            queue.asyncAfter(deadline: .now() + 0.10, execute: task)
+        }
     }
 }

@@ -1,6 +1,6 @@
 # PalmDeck
 
-[简体中文](README.md) · [Release v0.7.6](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.6) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.6/PalmDeck-0.7.6-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.6/PalmDeck-0.5.8.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.6/SHA256SUMS)
+[简体中文](README.md) · [Release v0.7.7](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.7) · [Mac universal ZIP](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.7/PalmDeck-0.7.7-macOS-universal.zip) · [Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.7/PalmDeck-0.5.8.apk) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.7/SHA256SUMS)
 
 Control your Mac over Tailscale from another Mac, an Android phone, or both at once. In landscape, the whole screen works as a trackpad. In portrait, you can see the desktop above your fingers. Sitting in front of your Mac? Tap the mode button to turn off the video and use just the trackpad.
 
@@ -10,7 +10,7 @@ Control your Mac over Tailscale from another Mac, an Android phone, or both at o
 
 ## Connect from another Mac
 
-Use the same universal 0.7.6 ZIP on both Macs running macOS 14 or later. Unzip it and move `PalmDeck.app` to `~/Applications`. This build is locally signed and has not been notarized by Apple. Check the applicable policy on managed devices.
+Use the same universal 0.7.7 ZIP on both Macs running macOS 14 or later. Unzip it and move `PalmDeck.app` to `~/Applications`. This build is locally signed and has not been notarized by Apple. Check the applicable policy on managed devices.
 
 1. On the host, choose **共享此 Mac**. Enter the viewer’s Tailscale IPv4 address under **另一台 Mac · 可选**. Keep your phone address or leave it blank. Leave input-only mode off. Grant Screen Recording and Accessibility on the host, then click **开启连接**.
 2. On the viewer, choose **连接另一台 Mac**. Check the local and host Tailscale addresses. Enter the host’s current eight-digit code. Select **记住此 Mac** only on a trusted device and click **连接主机**. A remembered viewer can reconnect with an empty code field. Basic viewing and control require no screen capture or Accessibility permission on the viewer.
@@ -24,7 +24,8 @@ Modified clicks and clipboard sync require 0.7.3 or later on both Macs. Only the
 
 - Click the PalmDeck Dock icon or choose **返回远程桌面** in the menu bar to bring back the connected window, even when minimized. Command-click links, Shift-click to select a range or Option-drag without full keyboard mode. The remote app determines the result.
 - Pick a display or window. Viewer 0.7.4 defaults to **远程输入法** to send keystrokes to the host. Choose **本机输入法** to compose on the viewer. Saved choices take precedence. Click the remote text field, then use **快捷键 → ⌃ 空格** to switch the host input source if needed.
-- When connected on host 0.7.6, open **共享此 Mac → 实时统计** for per-device video dimensions, encoding time, video bitrate and rates of encoding, sending and acknowledgement. Unacknowledged frames include those still being sent. Mac connections also show the current and peak application queue size. Acknowledgement time includes queueing, transport and receiver processing. Check the viewer for decoded fps. Static desktops can drop to zero fps. Stats refresh every second and stay in memory.
+- On a connected host running 0.7.6 or later, open **共享此 Mac → 实时统计** for per-device video dimensions, encoding time, video bitrate and rates of encoding, sending and acknowledgement. Unacknowledged frames include those still being sent. Mac connections also show the current and peak application queue size. Acknowledgement time includes queueing, transport and receiver processing. Check the viewer for decoded fps. Static desktops can drop to zero fps. Stats refresh every second and stay in memory.
+- Starting with host 0.7.7, Mac sessions can encode two frames concurrently. Encoding times overlap. Check the acknowledgement rate and the viewer’s decoded fps to assess motion. Automatic mode can also reduce frame rate or resolution when encoding falls behind, then step back up as capacity returns. Fixed mode retains the selected limits.
 - With 0.7.5 or later on both Macs, click the rate in the session bar to adjust the long edge, send limit (1–15 Mbps) and frame rate (up to 60 fps) while connected. Automatic and fixed modes keep separate choices during the session. The right side shows the current limits and the left shows actual receive statistics.
 - **Automatic** starts at 2560 px, 12 Mbps and 60 fps by default. Presets change its ceiling. It steps down under congestion and recovers up to your limits. **Fixed** keeps the selected limits. For small text try **原生** (up to 3456 px on the long edge and 2560 px on the short edge, 15 Mbps, 30 fps). You can also try 3024 px or 45 or 60 fps. Capture never upscales smaller sources. Actual fps depends on the hardware, scene and network. Older peers retain their original options.
 - With the desktop focused, hold Option and press Tab to cycle remote apps. Add Shift to go back, release to confirm or press Esc to cancel. In single-window mode use the source list. Commands under **立即发送到远程 Mac** run once per click.
@@ -37,7 +38,7 @@ Modified clicks and clipboard sync require 0.7.3 or later on both Macs. Only the
 
 ## Android features
 
-**Use Mac 0.7.6 with Android 0.5.8.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
+**Use Mac 0.7.7 with Android 0.5.8.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
 
 You can still connect to a 0.4.x device using JPEG. Keep your existing signing keys, addresses and app data to preserve pairings.
 
@@ -126,7 +127,7 @@ Tap **•••** on the phone while viewing the Mac.
 
 **Is zooming the same as sharing one window?** **放大窗口** magnifies part of the current picture on your phone. To capture a single window, use **窗口与显示器**. If another window blocks clicks, bring the target window to the front on your Mac.
 
-**What has been tested?** Android 0.5.8 passed 60 Android 15 Robolectric tests. Mac 0.7.6 passed loopback tests with simulated simultaneous clients and synthetic H.264 frames on Apple silicon. A physical two-Mac and phone session and Intel hardware remain untested.
+**What has been tested?** Android 0.5.8 passed 60 Android 15 Robolectric tests. Mac 0.7.7 passed loopback tests with simulated simultaneous clients and synthetic H.264 frames on Apple silicon. A physical two-Mac and phone session and Intel hardware remain untested.
 
 [Report an installation, keyboard or connection issue](https://github.com/mkloveyy/PalmDeck/issues/new/choose). Leave out IP addresses, pairing codes, keys and private screen content. [Report security vulnerabilities privately](https://github.com/mkloveyy/PalmDeck/security/advisories/new).
 
@@ -156,7 +157,7 @@ On a Mac, install Xcode Command Line Tools, JDK 21 and Gradle (tested with 9.2.1
 ./build.sh --init-key  # First build only. Use ./build.sh for subsequent builds.
 ./build-mac.sh         # Build and sign the universal Mac app.
 ./tests/run.sh         # Download test dependencies on the first run.
-./package.sh           # Write both packages and SHA256SUMS to build/release/0.7.6/.
+./package.sh           # Write both packages and SHA256SUMS to build/release/0.7.7/.
 ```
 
 Back up `.tools/signing/` privately. Android requires [the same signing key](https://developer.android.com/studio/publish/app-signing) for in-place updates. An APK signed with your own key cannot replace the release APK.

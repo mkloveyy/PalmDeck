@@ -10,8 +10,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let frameLock = NSLock()
     private var pending: CVPixelBuffer?
-    private var busy = false
-    private var unsent: (data: Data, key: Bool)?
+    private var inFlight = 0
+    private var unsent: [VideoEncoder.Packet] = []
     private var onH264: ((Data, Int, Int, Bool) -> Bool)?
     private var adaptation: VideoAdaptation?
     private var encoderRetry: DispatchWorkItem?
@@ -31,6 +31,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         let stream: SCStream
         let config: SCStreamConfiguration
         let profile: VideoProfile
+        var submitted = 0  // 主线程识别最新提交，早于上一帧回调的丢帧也能补送
+        var pipeline: MacPipeline?
         var encoder: VideoEncoder?  // 只在 frames 队列创建和使用
         init(_ stream: SCStream, _ config: SCStreamConfiguration, _ profile: VideoProfile) {
             self.stream = stream
@@ -210,7 +212,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         config.width = max(2, Int((size.width * scale / 2).rounded()) * 2)
         config.height = max(2, Int((size.height * scale / 2).rounded()) * 2)
         config.minimumFrameInterval = CMTime(value: 1, timescale: profile.fps)
-        config.queueDepth = 3
+        config.queueDepth = profile.macVideo && profile.h264 ? 5 : 3
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
         config.ignoreGlobalClipSingleWindow = true
@@ -341,7 +343,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                 DispatchQueue.main.async {
                     guard let self, self.active === stream, self.lastFrame !== config,
                           self.frameLock.withLock({ self.encoding?.config === config && self.pending == nil }),
-                          self.unsent == nil else { return }
+                          self.unsent.isEmpty else { return }
                     self.submit(pixels, from: stream)
                 }
             }
@@ -418,7 +420,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func restoreDetail(_ data: Data, current: Encoding) {
         let work = DispatchWorkItem { [weak self, weak current] in
-            guard let self, let current, self.encoding === current, !self.busy, self.choosing == nil,
+            guard let self, let current, self.encoding === current, self.inFlight == 0, self.choosing == nil,
                   self.frameLock.withLock({ self.pending == nil }) else { return }
             self.jpegDetail = nil
             self.budget.charge(bytes: data.count, profile: current.profile, now: ProcessInfo.processInfo.systemUptime)
@@ -450,7 +452,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
             encoding = next
             pending = nil
         }
-        unsent = nil
+        unsent.removeAll()
+        inFlight = 0
     }
 
     // 未编码的画面可被覆盖。已经生成的预测帧必须按序发出，否则后续帧无法解码。
@@ -466,33 +469,70 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         if shouldNotify { DispatchQueue.main.async { [weak self] in self?.drain() } }
     }
 
+    private func resume(after delay: TimeInterval, current: Encoding) {
+        let resume = DispatchWorkItem { [weak self, weak current] in
+            guard let self, let current, self.encoding === current else { return }
+            self.resumeEncoding = nil
+            self.drain()
+        }
+        resumeEncoding = resume
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: resume)
+    }
+
     private func drain() {
-        guard !busy, choosing == nil, let current = encoding else { return }
+        guard choosing == nil, let current = encoding else { return }
         let config = current.config
-        if let packet = unsent {
+        while let packet = unsent.first {
             guard onH264?(packet.data, config.width, config.height, packet.key) == true else { return }
             lastFrame = config
-            unsent = nil
+            unsent.removeFirst()
         }
-        guard resumeEncoding == nil, frameLock.withLock({ pending != nil }) else { return }
+        let h264 = current.profile.h264 && onH264 != nil && encoderRetry == nil
+        let pipeline = current.profile.macVideo && h264
+        guard inFlight < (pipeline ? 2 : 1), resumeEncoding == nil,
+              frameLock.withLock({ pending != nil }) else { return }
         jpegDetail?.cancel()
         jpegDetail = nil
         let delay = budget.delay(now: ProcessInfo.processInfo.systemUptime)
         if delay > 0 {
-            let resume = DispatchWorkItem { [weak self, weak current] in
-                guard let self, let current, self.encoding === current else { return }
-                self.resumeEncoding = nil
-                self.drain()
-            }
-            resumeEncoding = resume
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: resume)
+            resume(after: delay, current: current)
             return
         }
         guard let pixels = frameLock.withLock({ defer { pending = nil }; return pending }) else { return }
-        busy = true
-        let h264 = current.profile.h264 && onH264 != nil && encoderRetry == nil
+        inFlight += 1
+        current.submitted &+= 1
+        let ticket = current.submitted
         frames.async {
             let start = ProcessInfo.processInfo.systemUptime
+            if pipeline {
+                if current.pipeline == nil {
+                    current.pipeline = MacPipeline(queue: self.frames, profile: current.profile)
+                }
+                current.pipeline?.encode(pixels) { [weak current] result in
+                    guard let current else { return }
+                    switch result {
+                    case .encoded(let packet):
+                        self.finish(packet, nil, current, start)
+                    case .dropped:
+                        DispatchQueue.main.async {
+                            guard self.encoding === current else { return }
+                            self.inFlight -= 1
+                            // 没有后续画面时保留尾帧，下一个采集周期再试。新像素始终优先。
+                            let retry = ticket == current.submitted && self.frameLock.withLock {
+                                guard self.pending == nil else { return false }
+                                self.pending = pixels
+                                return true
+                            }
+                            if retry {
+                                self.resume(after: 1 / Double(current.profile.fps), current: current)
+                            } else { self.drain() }
+                        }
+                    case .failed:
+                        self.finish(nil, self.jpeg(CIImage(cvPixelBuffer: pixels), profile: current.profile), current, start)
+                    }
+                }
+                return
+            }
             if h264 && current.encoder == nil {
                 current.encoder = VideoEncoder(width: config.width, height: config.height, profile: current.profile)
             }
@@ -504,35 +544,37 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                                                lowDelay: false)
                 encoded = current.encoder?.encode(pixels)
             }
-            let packet = encoded
             let jpeg = encoded == nil ? self.jpeg(CIImage(cvPixelBuffer: pixels), profile: current.profile) : nil
-            let duration = ProcessInfo.processInfo.systemUptime - start
-            DispatchQueue.main.async {
-                self.busy = false
-                defer { self.drain() }
-                guard self.encoding === current else { return }
-                let bytes = packet?.data.count ?? jpeg?.preview.count ?? 0
-                if bytes > 0 { self.onEncoded?(duration) }
-                self.budget.charge(bytes: bytes, profile: current.profile, now: ProcessInfo.processInfo.systemUptime)
-                if let encoded = packet {
-                    if self.onH264 != nil { self.unsent = encoded }
-                } else {
-                    if let jpeg {
-                        self.lastFrame = config
-                        self.onFrame?(jpeg.preview)
-                        if let detail = jpeg.detail { self.restoreDetail(detail, current: current) }
-                    }
-                    if h264 && self.onH264 != nil {
-                        // 编码器暂时不可用时继续发 JPEG。仅在手机仍请求 H.264 时恢复。
-                        let retry = DispatchWorkItem { [weak self] in
-                            guard let self else { return }
-                            self.encoderRetry = nil
-                            if self.onH264 != nil { self.applyQuality() }
-                        }
-                        self.encoderRetry = retry
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: retry)
+            self.finish(encoded, jpeg, current, start)
+        }
+    }
+
+    private func finish(_ packet: VideoEncoder.Packet?, _ jpeg: (preview: Data, detail: Data?)?,
+                        _ current: Encoding, _ start: TimeInterval) {
+        let duration = ProcessInfo.processInfo.systemUptime - start
+        DispatchQueue.main.async {
+            guard self.encoding === current else { return }
+            self.inFlight -= 1
+            defer { self.drain() }
+            let bytes = packet?.data.count ?? jpeg?.preview.count ?? 0
+            if let packet, self.onH264 != nil { self.unsent.append(packet) }
+            if bytes > 0 { self.onEncoded?(duration) }
+            self.budget.charge(bytes: bytes, profile: current.profile, now: ProcessInfo.processInfo.systemUptime)
+            if packet == nil {
+                if let jpeg {
+                    self.lastFrame = current.config
+                    self.onFrame?(jpeg.preview)
+                    if let detail = jpeg.detail { self.restoreDetail(detail, current: current) }
+                }
+                if current.profile.h264 && self.onH264 != nil && self.encoderRetry == nil {
+                    let retry = DispatchWorkItem { [weak self] in
+                        guard let self else { return }
+                        self.encoderRetry = nil
                         self.applyQuality()
                     }
+                    self.encoderRetry = retry
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: retry)
+                    self.applyQuality()
                 }
             }
         }
