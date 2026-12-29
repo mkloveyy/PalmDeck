@@ -259,30 +259,36 @@ private struct ViewerSession: View {
             }.disabled(!link.modern).popover(isPresented: $selecting) { SourceChooser(link: link) }
             Spacer(minLength: 0)
             Picker("输入法", selection: $link.remoteInput) {
-                Text("本机输入").tag(false)
-                Text("远程输入").tag(true)
-            }.pickerStyle(.segmented).labelsHidden().frame(width: 160)
-                .help("本机输入发送选好的文字，远程输入把按键交给主机输入法")
+                Text("本机输入法").tag(false)
+                Text("远程输入法").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 184)
+                .help("本机输入法在这台 Mac 上选词，远程输入法在远程 Mac 上选词。切换后点一下远程画面。")
             Menu("快捷键") {
                 if link.canSwitchApps {
-                    Toggle("⌘Tab 切换远程应用", isOn: $link.routeCommandTab)
-                    Text("也可用 ⌥Tab，按住 ⇧ 反向切换")
-                    Divider()
+                    Section("本次连接") {
+                        Toggle("用 ⌘Tab 切换远程应用", isOn: $link.routeCommandTab)
+                        Text("也可按 ⌥Tab，无需勾选")
+                    }
                 }
-                shortcut("⌃ 空格　切换输入法", 49, 4)
-                shortcut("⌘ 空格　聚焦搜索", 49)
-                shortcut("⌘ Tab　切换应用", 48).disabled(link.source.kind == 2)
-                shortcut("⌘ \u{0060}　切换窗口", 50)
-                shortcut("⌃ ↑　调度中心", 126, 4)
-                shortcut("⌃ ←　上一个桌面", 123, 4)
-                shortcut("⌃ →　下一个桌面", 124, 4)
-                shortcut("⌃ ⌘ F　全屏", 3, 5)
-                Divider()
-                shortcut("⌘ M　最小化", 46)
-                shortcut("⌘ H　隐藏", 4)
-                shortcut("⌘ W　关闭窗口", 13)
-                shortcut("⌘ Q　退出应用", 12)
-                shortcut("⌥ ⌘ Esc　强制退出窗口", 53, 3)
+                Section("立即发送到远程 Mac") {
+                    shortcut("⌃ 空格　切换输入法", 49, 4)
+                    shortcut("⌘ Tab　切换一次应用", 48).disabled(link.source.kind == 2)
+                    shortcut("⌘ \u{0060}　切换窗口", 50)
+                    shortcut("⌘ 空格　聚焦搜索", 49)
+                }
+                Menu("桌面与窗口") {
+                    shortcut("⌃ ↑　调度中心", 126, 4)
+                    shortcut("⌃ ←　上一个桌面", 123, 4)
+                    shortcut("⌃ →　下一个桌面", 124, 4)
+                    shortcut("⌃ ⌘ F　全屏", 3, 5)
+                    shortcut("⌘ M　最小化", 46)
+                    shortcut("⌘ W　关闭窗口", 13)
+                }
+                Menu("应用操作") {
+                    shortcut("⌘ H　隐藏", 4)
+                    shortcut("⌘ Q　退出应用", 12)
+                    shortcut("⌥ ⌘ Esc　强制退出窗口", 53, 3)
+                }
             }.fixedSize().disabled(!link.ready)
             Button("传输") { sharing.toggle() }
                 .popover(isPresented: $sharing) { ExchangeTools(exchange: link.exchange) }

@@ -1,11 +1,13 @@
 import Foundation
 import CryptoKit
 import AppKit
+import SwiftUI
 import Network
 import VideoToolbox
 
 @main enum MacViewerTest {
     static func main() {
+        _ = NSApplication.shared
         let suite = "dev.palmdeck.loopback." + UUID().uuidString
         let d = UserDefaults(suiteName: suite)!
         defer { d.removePersistentDomain(forName: suite) }
@@ -102,21 +104,37 @@ import VideoToolbox
         precondition(!events.contains("key 36"))
         mobile.send(content:Data([1,0,0,0,0,0]),completion:.idempotent)
         wait("手机放开鼠标") { events.contains("pointer 0 0 0") }
-        let canvas = RemoteCanvas(frame:NSRect(x:0,y:0,width:600,height:500))
-        canvas.output = { link.send($0) }
-        canvas.show(link.lastImage!)
-        precondition(link.canSwitchApps)
-        canvas.configureSwitching(link)
+        // 让 SwiftUI 同步工具栏设置。窗口保持离屏，不接管测试机的系统快捷键。
+        let window = NSWindow(contentRect:NSRect(x:0,y:0,width:600,height:500),
+                              styleMask:.borderless,backing:.buffered,defer:false)
+        let view = NSHostingView(rootView:CanvasView(link:link))
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.layoutSubtreeIfNeeded()
+        func findCanvas(_ view: NSView) -> RemoteCanvas? {
+            if let canvas = view as? RemoteCanvas { return canvas }
+            for child in view.subviews {
+                if let canvas = findCanvas(child) { return canvas }
+            }
+            return nil
+        }
+        let canvas = findCanvas(view)!
+        precondition(!window.isKeyWindow && canvas.switchEnabled)
         func keyEvent(_ code: UInt16, _ flags: NSEvent.ModifierFlags, _ type: NSEvent.EventType = .keyDown) -> NSEvent {
             NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
                 windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
         }
-        canvas.keyDown(with: keyEvent(48,.option))
+        precondition(window.makeFirstResponder(canvas))
+        precondition(view.performKeyEquivalent(with: keyEvent(48,.option)))
         canvas.keyDown(with: keyEvent(48,[.option,.shift]))
         canvas.flagsChanged(with: keyEvent(58,[],.flagsChanged))
         wait("切换并确认") { events.suffix(3).elementsEqual(["switch 1","switch 9","switch 0"]) }
+        link.remoteInput = true
+        wait("切换到远程输入法") { canvas.remoteInput }
         link.routeCommandTab = true
-        canvas.configureSwitching(link)
+        link.remoteInput = false
+        wait("切回本机输入法") { !canvas.remoteInput }
+        precondition(findCanvas(view) === canvas)
         canvas.keyDown(with: keyEvent(48,.command))
         canvas.keyDown(with: keyEvent(53,.command))
         canvas.keyDown(with: keyEvent(48,.command))
@@ -128,7 +146,10 @@ import VideoToolbox
         link.send([13,8,1,2,0,10,0,20])
         wait("输入") { events.contains("text 你好 👋") && events.contains("shortcut 8 1") && events.contains("scroll 10 20") }
         precondition(!events.contains("text ni"))
-        canvas.remoteInput = true
+        link.routeCommandTab = false
+        link.remoteInput = true
+        wait("再次切换到远程输入法") { canvas.remoteInput }
+        print("PASS SwiftUI 同步输入法和 ⌘Tab 设置，⌥Tab 经过窗口快捷键分发")
         canvas.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
             windowNumber: 0, context: nil, characters: "N", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45)!)
         wait("远程输入按键") { events.contains("shortcut 45 8") }
