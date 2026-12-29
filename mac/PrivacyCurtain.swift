@@ -6,7 +6,8 @@ enum CurtainPanel {
     static let argument = "--privacy-curtain"
     static func run(frames: [CGRect]) -> Never {
         let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        // 从 .app 启动时 .prohibited 会隐藏预备窗口，采集端无法按进程找到它。
+        guard app.setActivationPolicy(.accessory) else { exit(1) }
         let panels = frames.map { frame -> NSPanel in
             let seed = CGRect(x: frame.midX, y: frame.midY, width: 4, height: 4)
             let panel = NSPanel(contentRect: seed, styleMask: [.borderless, .nonactivatingPanel],
@@ -18,11 +19,11 @@ enum CurtainPanel {
             panel.ignoresMouseEvents = true
             panel.hidesOnDeactivate = false
             panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-            panel.orderFrontRegardless()
             return panel
         }
         guard !panels.isEmpty else { exit(1) }
         DispatchQueue.main.async {
+            panels.forEach { $0.orderFrontRegardless() }
             print("ready")
             fflush(stdout)
             DispatchQueue.global(qos: .userInitiated).async {
@@ -124,7 +125,8 @@ final class PrivacyCurtain {
             if reply == "ready\n" {
                 prepare?(child.processIdentifier) { [weak self, weak child] ok in
                     guard let self, let child, self.child === child, self.phase == .preparing else { return }
-                    guard ok, self.watchEscape() else { self.fail(); return }
+                    guard ok else { self.finish("未能从远程画面中排除黑屏窗口，请等画面稳定后重试。"); return }
+                    guard self.watchEscape() else { self.finish("无法监听本机 Esc，未开启黑屏。请检查辅助功能权限。"); return }
                     self.armed = true
                 }
             } else if reply == "shown\n" && armed {
@@ -177,7 +179,7 @@ final class PrivacyCurtain {
 
     private func fail() {
         if armed && phase != .locking { Self.requestLock() }
-        finish(armed ? "黑屏意外结束，请确认 Mac 已锁屏。" : "未能安全开启黑屏，请检查权限和画面来源。")
+        finish(armed ? "黑屏意外结束，请确认 Mac 已锁屏。" : "黑屏窗口未能启动或未及时响应，请重试。")
     }
 
     private func finish(_ reason: String?) {
