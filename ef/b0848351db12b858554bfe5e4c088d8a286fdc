@@ -1,0 +1,52 @@
+mac/Info.plist
+  s_de6c90f1991906::t_ae98664bac4ca9 9-10
+tests/integration/MacViewer.swift
+  s_de6c90f1991906::t_edb2920b858122 132,134-135,137-138,141-142,150-166
+  s_de6c90f1991906::t_c1006ee771c6eb 22-26,66,69-70,133,136,139-140,143,178-179,264-274,287-294,296-300,334-335,343-344,350
+mac/Desktop.swift
+  s_de6c90f1991906::t_299307a0482dc7 560,588,601,607,611,614,619,623-624,628-632,634-637,684-687
+tests/integration/main.swift
+  s_de6c90f1991906::t_299307a0482dc7 119-120
+tests/ExchangeTest.swift
+  s_de6c90f1991906::t_c1006ee771c6eb 58-119
+tests/CaptureSourceTest.swift
+  s_de6c90f1991906::t_edb2920b858122 66-72
+README.md
+  s_de6c90f1991906::t_6bbbf62f252e2f 24,26,28,30,32,35-36
+mac/ViewerLink.swift
+  s_de6c90f1991906::t_299307a0482dc7 43,249,298-305,324,453
+  s_de6c90f1991906::t_23cefcf894c554 39,55-80,119-120,175-176,184,187-188,198-201,238-241,454,459,463
+mac/ViewerUI.swift
+  s_de6c90f1991906::t_edb2920b858122 230
+  s_de6c90f1991906::t_ae98664bac4ca9 23-29
+  s_de6c90f1991906::t_726bed007b73c4 186-190,193,204,209-217,222,276,284,291,322-323
+README.en.md
+  s_de6c90f1991906::t_ccd21f2e5d5b33 21,23,25,27,29,32-33
+mac/RemoteCanvas.swift
+  s_de6c90f1991906::t_299307a0482dc7 37,205,210-212,214,231,272-273,275-277
+  s_de6c90f1991906::t_23cefcf894c554 52,86,117,138,239
+  s_de6c90f1991906::t_ae98664bac4ca9 244-247
+mac/MacExchange.swift
+  s_de6c90f1991906::t_02d95ffe4e3c28 6,8,24-83,112,125,134,140,169-172,178-180,195-196,244-248,255-256,259-263,265-266,282-287,313-315,323
+mac/Server.swift
+  s_de6c90f1991906::t_23cefcf894c554 28,63,145,172-185,215,364
+  s_de6c90f1991906::t_299307a0482dc7 192,462-463,466
+mac/App.swift
+  s_de6c90f1991906::t_ae98664bac4ca9 298,355,549,554,568-573,585,589
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "efb0848351db12b858554bfe5e4c088d8a286fdc",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
