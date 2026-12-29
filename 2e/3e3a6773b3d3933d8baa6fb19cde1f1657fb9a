@@ -1,0 +1,19 @@
+tests/integration/MacViewer.swift
+  s_de6c90f1991906::t_f241e0e54a75ad 4,10,107-122,127-128,132-133,135-137,149-152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "2e3e3a6773b3d3933d8baa6fb19cde1f1657fb9a",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
