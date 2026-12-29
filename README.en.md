@@ -10,7 +10,7 @@ Control your Mac from an Android phone over Tailscale. In landscape, the whole s
 
 ## Try 0.5.x from source
 
-**Use Mac 0.5.7 with Android 0.5.7.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
+**Use Mac 0.5.7 with Android 0.5.8.** If the Mac is awake but its display is asleep, an authenticated request for video can light up the physical screen. PalmDeck waits up to three seconds for the display. Listening for connections and input-only mode do not request a display wake. This feature cannot wake a sleeping computer or unlock the Mac.
 
 The downloads above are **Android 0.4.2 and Mac 0.4.1**. To try the features below, [build both apps from source](#build-and-test). You can still connect to a 0.4.x device using JPEG. Keep your existing signing keys, addresses and app data to preserve pairings.
 
@@ -90,6 +90,8 @@ Tap **•••** on the phone while viewing the Mac.
 ## Common questions
 
 **Can I leave my Mac unattended?** After pairing, PalmDeck prevents idle sleep by default while sharing. Keep Tailscale connected and leave your laptop plugged in with the lid open. You can opt to resume listening after the Mac wakes. PalmDeck waits up to 60 seconds for the Mac to be unlocked and the network to return. It cannot wake or unlock the Mac. Opening PalmDeck at login is optional. Start sharing manually after a restart.
+
+**Why is the picture paused?** During an H.264 resolution change or brief connection loss, the phone can hold the last frame for up to five seconds with controls paused. **网络重连中** means you can cancel a network retry. **正在恢复画面** means the app is waiting for fresh video. Switching sources or leaving the foreground clears the held frame.
 
 **What if the network drops?** A remembered phone in the foreground retries after delays of 1, 2, 4 and 8 seconds. If it cannot confirm the previous window or secondary display, it stops instead of switching to the main display. Leaving the app without picture-in-picture ends the session. Tap **连接 Mac** to reconnect manually.
 

@@ -164,6 +164,11 @@ final class Pad extends View implements Gesture.Sink {
         }
         invalidate();
     }
+    boolean holdFrame(TextureView video) {
+        if (pure || frameWidth == 0 || (video != null) != displayingAvc()) return false;
+        layoutScreen();
+        return host.holdFrame(this,video,frame,screen,previewTop(),previewBottom());
+    }
     private void clearFrame() {
         if (decoder != null) decoder.reset();
         frame = null;
@@ -332,7 +337,7 @@ final class Pad extends View implements Gesture.Sink {
             drawTouchArea(c,0,w,h,true);
         } else {
             paint.setTextAlign(Paint.Align.CENTER); paint.setTextSize(14*dp); paint.setColor(0xffa6c6c5);
-            c.drawText("正在获取 Mac 画面…",w/2,h/2,paint);
+            c.drawText("已连接，正在等待 Mac 画面…",w/2,h/2,paint);
         }
         if (pip) return;
         if (keyBarHeight() > 0) drawShortcuts(c);
@@ -464,7 +469,7 @@ final class Pad extends View implements Gesture.Sink {
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
-        if (pip) return true;
+        if (pip || host.holdingFrame()) return true;
         int action = e.getActionMasked(), i = e.getActionIndex(), id = e.getPointerId(i);
         float a = e.getX(i), b = e.getY(i);
         long t = e.getEventTime();
@@ -595,7 +600,7 @@ final class Pad extends View implements Gesture.Sink {
     @Override public void scroll(int dx, int dy) { link.scroll(dx,dy); }
 
     private void key(int code) {
-        if (pip) return;
+        if (pip || host.holdingFrame()) return;
         if (modifiers == 0) link.key(code);
         else {
             link.shortcut(code,modifiers);
@@ -604,7 +609,7 @@ final class Pad extends View implements Gesture.Sink {
         }
     }
     private void type(String text) {
-        if (pip || text.isEmpty()) return;
+        if (pip || host.holdingFrame() || text.isEmpty()) return;
         if (modifiers != 0) {
             int index = text.length() == 1 ? "abcdefghijklmnopqrstuvwxyz0123456789 ".indexOf(Character.toLowerCase(text.charAt(0))) : -1;
             if (index >= 0) {

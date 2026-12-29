@@ -38,6 +38,10 @@ public final class MainActivity extends Activity {
     private InputMethodManager ime;
     private Session session;
     private Pad pad;
+    private LinearLayout still;
+    private TextureView stillVideo;
+    private TextView stillStatus, cancelRetry;
+    private final Runnable expireStill = this::clearStill;
     private int left, right;
     private boolean keyboard;
     private boolean pip, resumed, showStats;
@@ -194,6 +198,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onConfigurationChanged(Configuration next) {
         super.onConfigurationChanged(next);
+        clearStill();
         if (pad != null) pad.cancel();
         arrangePairing();
         if (panel instanceof FrameLayout) layoutSheet(panel);
@@ -204,6 +209,7 @@ public final class MainActivity extends Activity {
     @Override public void onPictureInPictureModeChanged(boolean active, Configuration config) {
         super.onPictureInPictureModeChanged(active, config);
         pip = active;
+        if (active) clearStill();
         if (active && pad == null && retry > 0) disconnect("已取消自动重连");
         if (pad != null) pad.inPip(active);
         if (!active) immersive();
@@ -622,7 +628,10 @@ public final class MainActivity extends Activity {
                 pairing.setVisibility(View.GONE);
                 pad = new Pad(MainActivity.this, link, x, y);
                 pad.safeEdges(left, right);
-                root.addView(pad);
+                // 重连首帧到达前，让新触控板和解码层都在旧画面下方。
+                root.addView(pad,0);
+                if (deferVideo) clearStill();
+                if (still != null) stillStatus.setText("正在恢复画面…");
                 attachDecoder();
                 pad.requestFocus();
                 if (!deferVideo) {
@@ -679,7 +688,9 @@ public final class MainActivity extends Activity {
                     && (!restoring || firstFrame),ack);
         }
         private void confirmFrame() {
-            if (session != this || pad == null || !firstFrame) return;
+            if (session != this || pad == null) return;
+            clearStill();
+            if (!firstFrame) return;
             firstFrame = false;
             link.confirmSource();
             finishSwitch();
@@ -729,6 +740,7 @@ public final class MainActivity extends Activity {
                     disconnect("Mac 仅允许键鼠，无法恢复上次的画面，请重新连接");
                     return;
                 }
+                if (only) clearStill();
                 inputOnly = only;
                 pad.inputOnly(only);
                 if (only) {
@@ -773,6 +785,7 @@ public final class MainActivity extends Activity {
 
         void choose(int nextKind, long nextID, String nextName) {
             if (waitingSource || firstFrame || session != this) return;
+            clearStill();
             pendingKind = nextKind;
             pendingID = nextID;
             pendingName = nextName;
@@ -865,6 +878,10 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 saveView();
+                if (pad != null && !pad.pure()) {
+                    if (pad.displayingAvc()) decoder.reset(true);
+                    else pad.holdFrame(null);
+                }
                 closeSession();
                 retry++;
                 showPairing(false);
@@ -873,6 +890,11 @@ public final class MainActivity extends Activity {
                 connect.setEnabled(true);
                 connect.setText("取消重连");
                 feedback.setText("网络中断，正在重连  ·  " + retry + " / " + MAX_RETRIES);
+                if (still != null) {
+                    pairing.setVisibility(View.GONE);
+                    stillStatus.setText("网络重连中  ·  " + retry + " / " + MAX_RETRIES);
+                    cancelRetry.setVisibility(View.VISIBLE);
+                }
                 main.postDelayed(reconnect, 1000L << (retry - 1));
             });
         }
@@ -1070,6 +1092,63 @@ public final class MainActivity extends Activity {
     }
     void hideKeyboard() { ime.hideSoftInputFromWindow(root.getWindowToken(), 0); }
 
+    // 仅复用前台已显示的 JPEG 或已停止解码的纹理，不截屏、不复制视频帧。
+    boolean holdFrame(Pad owner, TextureView video, Bitmap jpeg, RectF screen, float top, float bottom) {
+        if (owner != pad || !resumed || pip || panel != null || still != null || session == null ||
+                session.waitingSource || session.restoring || session.firstFrame) return false;
+        RectF area = new RectF(screen);
+        if (area.isEmpty()) return false;
+        stillVideo = video;
+        if (video != null) video.bringToFront();
+        still = new LinearLayout(this) {
+            final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+            @Override protected void onDraw(Canvas c) {
+                c.save();
+                if (video != null) c.clipOutRect(area.left,Math.max(top,area.top),area.right,Math.min(bottom,area.bottom));
+                c.drawColor(INK);
+                c.restore();
+                if (jpeg != null) {
+                    c.save();
+                    c.clipRect(0,top,getWidth(),bottom);
+                    c.drawBitmap(jpeg,null,area,paint);
+                    c.restore();
+                }
+            }
+        };
+        still.setWillNotDraw(false);
+        still.setClickable(true);
+        still.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        still.setPadding(0,0,0,dp(24));
+        stillStatus = label("正在恢复画面…",14,MINT,true);
+        cancelRetry = label("取消重连",14,WHITE,true);
+        cancelRetry.setOnClickListener(v -> disconnect("已取消自动重连"));
+        cancelRetry.setVisibility(View.GONE);
+        for (TextView item : new TextView[]{stillStatus,cancelRetry}) {
+            item.setBackground(rounded(0xf2091519,0xff395256));
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(14),0,dp(14),0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP_CONTENT,dp(48));
+            if (item == cancelRetry) lp.leftMargin = dp(8);
+            still.addView(item,lp);
+        }
+        root.addView(still);
+        main.postDelayed(expireStill,5000);
+        return true;
+    }
+
+    boolean holdingFrame() { return still != null; }
+
+    private void clearStill() {
+        if (still == null) return;
+        main.removeCallbacks(expireStill);
+        root.removeView(still);
+        if (stillVideo != null) root.removeView(stillVideo);
+        still = null;
+        stillVideo = null;
+        stillStatus = cancelRetry = null;
+        if (pad == null) pairing.setVisibility(View.VISIBLE);
+    }
+
     private void saveView() {
         // 重试握手或恢复尚未完成时，不用空白触控板覆盖原来源。
         if (pad == null || session.restoring) return;
@@ -1115,6 +1194,7 @@ public final class MainActivity extends Activity {
 
     private void disconnect(String reason) {
         if (session == null && retry == 0) return;
+        clearStill();
         boolean rejected = session != null && session.rejected;
         closeSession();
         retry = 0;
@@ -1135,6 +1215,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         resumed = false;
+        clearStill();
         if (pad != null) pad.cancel();
         if (session != null) session.clipboardUntil = 0;
         main.removeCallbacks(followTyping);

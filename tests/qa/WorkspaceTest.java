@@ -8,6 +8,7 @@ import android.graphics.*;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -86,7 +87,13 @@ public class WorkspaceTest {
     // 只模拟接收回调。没有启动 Link 的网络线程，发出的指令全部留在队列中。
     private void connect() throws Exception { connect(true); }
 
-    @SuppressWarnings("unchecked") private void connect(boolean extended) throws Exception {
+    private void connect(boolean extended) throws Exception {
+        handshake(extended);
+        callbacks.frame(jpeg);
+        ShadowLooper.idleMainLooper(50,TimeUnit.MILLISECONDS);
+    }
+
+    @SuppressWarnings("unchecked") private void handshake(boolean extended) throws Exception {
         Field session = field(MainActivity.class,"session");
         var constructor = session.getType().getDeclaredConstructor(MainActivity.class);
         constructor.setAccessible(true);
@@ -98,9 +105,7 @@ public class WorkspaceTest {
         callbacks.capabilities();
         callbacks.quality(true);
         if (extended) acknowledgeExtension();
-        callbacks.frame(jpeg);
         pad = (Pad)field(MainActivity.class,"pad").get(activity);
-        ShadowLooper.idleMainLooper(50,TimeUnit.MILLISECONDS);
     }
 
     private void acknowledgeExtension() throws Exception {
@@ -165,6 +170,7 @@ public class WorkspaceTest {
     private void simulateRecovery() throws Exception {
         scheduleRetry(true);
         connect();
+        assertFalse(activity.holdingFrame());
         assertNull("恢复窗口前不显示整屏",field(Pad.class,"frame").get(pad));
     }
 
@@ -535,10 +541,85 @@ public class WorkspaceTest {
         assertTrue(packets.isEmpty());
     }
 
+    @Test public void retryHoldsOnlyUntilNewFrameOrTimeout() throws Exception {
+        scheduleRetry(false);
+        assertNotNull(find(root,"网络重连中  ·  1 / 4"));
+        assertNull(find(root,"连接 Mac"));
+        Link.Listener old = callbacks;
+        handshake(true);
+        old.frame(jpeg);
+        assertNotNull(find(root,"正在恢复画面…"));
+        pad.onKeyDown(android.view.KeyEvent.KEYCODE_ENTER,null);
+        assertTrue("旧画面上不能向新连接发送回车",packets.isEmpty());
+        callbacks.frame(jpeg);
+        ShadowLooper.idleMainLooper(50,TimeUnit.MILLISECONDS);
+        pad.onKeyDown(android.view.KeyEvent.KEYCODE_ENTER,null);
+        assertFalse("首帧显示后恢复操作",packets.isEmpty());
+        assertNull(find(root,"网络重连中  ·  1 / 4"));
+        assertNull(find(root,"正在恢复画面…"));
+        scheduleRetry(false);
+        assertNotNull(find(root,"网络重连中  ·  2 / 4"));
+        ShadowLooper.idleMainLooper(6,TimeUnit.SECONDS);
+        assertNull(find(root,"网络重连中  ·  2 / 4"));
+        click("取消重连");
+    }
+
+    private TextureView renderVideo() throws Exception {
+        VideoDecoder decoder = (VideoDecoder)field(callbacks.getClass(),"decoder").get(callbacks);
+        Object stream = field(VideoDecoder.class,"stream").get(decoder);
+        TextureView texture = (TextureView)field(stream.getClass(),"texture").get(stream);
+        field(stream.getClass(),"rendered").setBoolean(stream,true);
+        texture.getSurfaceTextureListener().onSurfaceTextureUpdated(null);
+        ShadowLooper.idleMainLooper();
+        assertTrue(pad.displayingAvc());
+        return texture;
+    }
+
+    private TextureView resizeVideo() throws Exception {
+        callbacks.avc(new byte[]{1},1440,900,true,() -> {});
+        ShadowLooper.idleMainLooper();
+        TextureView texture = renderVideo();
+        callbacks.avc(new byte[]{2},1280,800,true,() -> {});
+        ShadowLooper.idleMainLooper();
+        assertNull(texture.getSurfaceTextureListener());
+        assertNotNull("旧画面应留到新画面可见",texture.getParent());
+        assertNotNull(find(root,"正在恢复画面…"));
+        assertFalse(pad.displayingAvc());
+        return texture;
+    }
+
+    @Test public void resizeKeepsRetiredTextureUntilJpeg() throws Exception {
+        TextureView texture = resizeVideo();
+        callbacks.frame(jpeg);
+        assertNull(texture.getParent());
+        assertNull(find(root,"正在恢复画面…"));
+    }
+
+    @Test public void resizeReleasesOldVideoOnFirstRenderedFrame() throws Exception {
+        TextureView old = resizeVideo();
+        TextureView current = renderVideo();
+        assertNull(old.getParent());
+        assertNotNull(current.getParent());
+        assertFalse(activity.holdingFrame());
+        scheduleRetry(false);
+        assertNotNull(current.getParent());
+        assertNotNull(find(root,"网络重连中  ·  1 / 4"));
+        controller.pause();
+        assertNull(current.getParent());
+    }
+
+    @Test public void inputOnlyDiscardsFrozenVideo() throws Exception {
+        TextureView old = resizeVideo();
+        callbacks.inputOnly(true);
+        assertNull(old.getParent());
+        assertFalse(activity.holdingFrame());
+    }
+
     @Test public void cancelRetry() throws Exception {
         callbacks.interrupted("网络切换");
         assertTrue(main.hasCallbacks(reconnect));
         capture("reconnect");
+        assertNotNull(find(root,"网络重连中  ·  1 / 4"));
         click("取消重连");
         assertFalse(main.hasCallbacks(reconnect));
         assertNotNull(find(root,"连接 Mac"));
@@ -549,6 +630,7 @@ public class WorkspaceTest {
         callbacks.interrupted("网络切换");
         assertTrue(main.hasCallbacks(reconnect));
         controller.pause();
+        assertNull(find(root,"网络重连中  ·  1 / 4"));
         assertFalse(main.hasCallbacks(reconnect));
         controller.resume();
         assertNull(field(MainActivity.class,"session").get(activity));

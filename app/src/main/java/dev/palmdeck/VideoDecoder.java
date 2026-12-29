@@ -92,7 +92,7 @@ final class VideoDecoder {
 
     private void offer(byte[] au, int width, int height, boolean key) {
         if (stream == null || stream.width != width || stream.height != height) {
-            reset();
+            reset(true);
             if (!key || width < 2 || height < 2 || width > 2560 || height > 2560 ||
                     ((width | height) & 1) != 0) { fail("缺少新画面的关键帧"); return; }
             if (worker == null) {
@@ -119,7 +119,9 @@ final class VideoDecoder {
         if (!texture.getTransform(stream.previous).equals(m)) texture.setTransform(m);
     }
 
-    void reset() {
+    void reset() { reset(false); }
+
+    void reset(boolean keepFrame) {
         Stream old = stream;
         if (old == null) return;
         stream = null;
@@ -127,7 +129,7 @@ final class VideoDecoder {
         old.resumeSender();
         ui.removeCallbacks(old.timeout);
         old.texture.setSurfaceTextureListener(null);
-        root.removeView(old.texture);
+        if (!keepFrame || !old.visible || !pad.holdFrame(old.texture)) root.removeView(old.texture);
         worker.post(old::release);
         if (old.visible) pad.videoFrame(0,0);
     }
@@ -135,6 +137,7 @@ final class VideoDecoder {
     private void fail(String reason) {
         if (disabled) return;
         failure = reason;
+        reset(true);
         close();
         if (fallback != null) fallback.run();
     }
