@@ -38,6 +38,7 @@ final class SystemSound {
 final class Desktop {
     static var testAVC: Data?
     var macStream: MacStream?
+    var onEncoded: ((TimeInterval) -> Void)?
     private var frame: ((Data) -> Void)?
     private var avc: ((Data, Int, Int, Bool) -> Bool)?
     private var pending = false
@@ -61,7 +62,10 @@ final class Desktop {
             if !h264 { frame?(picture + Data(count: max(0,250000 - picture.count))) }
             else if let packet = Self.testAVC, avc == nil {
                 avc = onH264
-                if !waitingForSource { precondition(onH264(packet,640,360,true)) }
+                if !waitingForSource {
+                    onEncoded?(0.012)
+                    precondition(onH264(packet,640,360,true))
+                }
             }
             return
         }

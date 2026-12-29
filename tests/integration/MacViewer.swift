@@ -11,6 +11,14 @@ import VideoToolbox
         let suite = "dev.palmdeck.loopback." + UUID().uuidString
         let d = UserDefaults(suiteName: suite)!
         defer { d.removePersistentDomain(forName: suite) }
+        var meter = StreamMeter(start: 10, encoded: 80, sent: 78, confirmed: 76, bytes: 1_000_000,
+                                encodingTime: 0.8, confirmationTime: 3.8, peakQueue: 9000, dimensions: "3456×2234")
+        let first = meter.take(device: "Mac", codec: "H.264", outstanding: 2, limit: 3, queued: 2000, now: 12)
+        precondition(first.encodedFPS == 40 && first.sentFPS == 39 && first.confirmedFPS == 38)
+        precondition(first.mbps == 4 && first.encodeMS == 10 && first.ackMS == 50 && first.peakQueue == 9000)
+        let idle = meter.take(device: "Mac", codec: "H.264", outstanding: 0, limit: 3, queued: 0, now: 13)
+        precondition(idle.encodeMS == nil && idle.ackMS == nil && idle.sentFPS == 0 && idle.mbps == 0)
+        precondition(idle.peakQueue == 2000 && idle.dimensions == first.dimensions)
         let phoneKey = P256.Signing.PrivateKey()
         let phone = phoneKey.publicKey.derRepresentation
         d.set(phone,forKey: "trustedXiaomiPublicKey")
@@ -118,6 +126,15 @@ import VideoToolbox
             return c
         }
         let mobile = phoneConnect()
+        let metrics = host.takeStreamStats()
+        precondition(metrics.map(\.device) == ["Mac","手机"])
+        if Desktop.testAVC != nil {
+            let mac = metrics[0]
+            precondition(mac.dimensions == "640×360" && mac.codec == "H.264" && mac.encodeMS == 12)
+            precondition(mac.confirmedFPS > 0 && mac.sentFPS > 0 && mac.ackMS != nil && mac.queued != nil)
+        }
+        precondition(metrics[1].queued == nil && metrics[1].dimensions == "480×360")
+        print("PASS 实时统计按时间计算、空闲清零、H.264/JPEG 尺寸和双端隔离")
         precondition(host.macConnected && link.live)
         mobile.send(content:Data([1,0,0,0,0,1]),completion:.idempotent)
         wait("手机按住鼠标") { events.contains("pointer 0 0 1") }
@@ -289,6 +306,8 @@ import VideoToolbox
             precondition(duration > 1.65 / Double(rate) && duration < 1.5)
             print(rate, "Mbps 实际传输 250 KB 用时",duration)
         }
+        let paced = host.takeStreamStats()[0]
+        precondition(paced.codec == "JPEG" && paced.dimensions == "480×360" && paced.peakQueue >= 230000)
         mobile.cancel()
         wait("手机断开") { !host.phoneConnected }
         link.send([4,48])
@@ -296,6 +315,7 @@ import VideoToolbox
         let second = phoneConnect()
         link.close()
         wait("释放") { !host.macConnected }
+        precondition(host.takeStreamStats().map(\.device) == ["手机"])
         precondition(link.keyboardMode == .local)
         precondition(host.phoneConnected)
         link.pauseClipboard = true
