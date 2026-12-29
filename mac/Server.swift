@@ -303,6 +303,7 @@ private final class PeerSession {
             guard let self else { return }
             self.meter.encoded += 1
             self.meter.encodingTime += duration
+            if self.h264 { self.adaptiveMac?.recordEncode(duration) }
         }
         if !fromMac, let der = defaults.data(forKey: trustKey) {
             phoneKey = try? P256.Signing.PublicKey(derRepresentation: der)
@@ -773,7 +774,9 @@ private final class PeerSession {
         latest = nil
         desktop.configureVideo(h264: h264, adaptive: automatic, saver: saver) { [weak self, weak c = client] au, w, h, key in
             guard let self, let c, self.client === c, self.video, self.h264, !self.switching,
-                  !self.waitingForSource, !self.sourceLost, self.sentFrames.count < self.frameWindow.limit,
+                  !self.waitingForSource, !self.sourceLost,
+                  self.frameWindow.canSend(outstanding: self.sentFrames.count,
+                                           queued: self.pacer?.remaining ?? 0, mbps: self.pacer?.mbps ?? 0),
                   (1...6 * 1024 * 1024).contains(au.count) else { return false }
             self.latest = nil
             self.sendFrame(au, header: [20] + bytes(w) + bytes(h) + [key ? 1 : 0], size: "\(w)×\(h)")

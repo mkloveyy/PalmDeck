@@ -65,6 +65,38 @@ enum VideoTest {
         for _ in 0..<6 { window.observe(fps:30,elapsed:0.065,queued:0) }
         precondition(window.limit == 2)
         print("PASS 自动 12 Mbps / 60 fps 起步、短暂抖动、持续拥塞退档、冷却恢复和在途帧数")
+        for _ in 0..<16 { window.observe(fps:60, elapsed:0.060, queued:0) }
+        precondition(window.limit == 4)
+        precondition(!window.canSend(outstanding:1,queued:75001,mbps:15))
+        precondition(window.canSend(outstanding:0,queued:90000,mbps:15))
+        precondition(window.canSend(outstanding:3,queued:75000,mbps:15))
+        precondition(!window.canSend(outstanding:4,queued:0,mbps:15))
+        window.observe(fps:60,elapsed:0.070,queued:0)
+        precondition(window.limit == 3)
+        window.observe(fps:60,elapsed:0.080,queued:0)
+        precondition(window.limit == 2)
+        var compute = MacAdaptation(ceiling: upper)
+        func encodeBatch(_ ms: Double, at time: Double) {
+            for _ in 0..<24 {
+                compute.recordEncode(ms/1000)
+                _ = compute.sample(elapsed:0.05,bytes:3000,queued:0,now:time)
+            }
+        }
+        encodeBatch(30,at:0)
+        precondition(compute.current == upper)
+        encodeBatch(43,at:1)
+        precondition(compute.current == MacStream(15,45,3456))
+        encodeBatch(55,at:2)
+        precondition(compute.current == MacStream(15,45,3456))
+        encodeBatch(55,at:5)
+        precondition(compute.current == MacStream(15,45,3024))
+        encodeBatch(15,at:17)
+        precondition(compute.current == MacStream(15,45,3024))
+        encodeBatch(15,at:20)
+        precondition(compute.current == MacStream(15,45,3456))
+        encodeBatch(15,at:35)
+        precondition(compute.current == upper)
+        print("PASS 双帧并行预算、自动调帧与降分辨率、冷却恢复、大帧限排")
         var network = VideoAdaptation()
         func sample(_ seconds: TimeInterval, _ now: Int) -> Bool {
             network.acknowledge(seconds, now: Double(now))
@@ -145,6 +177,34 @@ enum VideoTest {
             precondition(decoded?.width == w && decoded?.height == h)
             stream.append(packet.data)
         }
+        // 同时提交两帧后停止输入，验证尾帧无需第三次提交也能完成，且参考链仍可解码。
+        let queue = DispatchQueue(label: "test.video")
+        let pipe = MacPipeline(queue:queue, profile:VideoProfile(hd:true,h264:true,mac:upper))
+        let decoded = MacDecoder()
+        let done = DispatchSemaphore(value:0)
+        final class Received { var order = [Int]() }
+        let received = Received()
+        for pair in 0..<5 {
+            queue.async {
+                for i in (2*pair)...(2*pair+1) {
+                    var px: CVPixelBuffer?
+                    precondition(CVPixelBufferCreate(nil,w,h,kCVPixelFormatType_32BGRA,
+                        [kCVPixelBufferIOSurfacePropertiesKey:[:]] as CFDictionary,&px) == noErr)
+                    CVPixelBufferLockBaseAddress(px!,[])
+                    memset(CVPixelBufferGetBaseAddress(px!)!,Int32(80+i),CVPixelBufferGetDataSize(px!))
+                    CVPixelBufferUnlockBaseAddress(px!,[])
+                    pipe.encode(px!) { result in
+                        guard case .encoded(let packet) = result else { fatalError("合成帧未输出") }
+                        precondition(decoded.decode(packet.data,width:w,height:h) != nil)
+                        received.order.append(i)
+                        done.signal()
+                    }
+                }
+            }
+            for _ in 0..<2 { precondition(done.wait(timeout:.now()+2) == .success) }
+        }
+        precondition(received.order == Array(0..<10))
+        print("PASS Mac 异步双帧按序解码和静止尾帧排空")
         if let path = CommandLine.arguments.dropFirst().first {
             try stream.write(to: URL(fileURLWithPath: path))
         }
