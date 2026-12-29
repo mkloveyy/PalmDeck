@@ -542,7 +542,20 @@ public final class MainActivity extends Activity {
         int qualityMode = 2;
         final EditorFocus editorFocus = new EditorFocus();
         volatile VideoDecoder decoder = new VideoDecoder();
-        boolean retryVideo, videoRetried;
+        boolean retryVideo, retryScheduled;
+        final int[] retryDelayMs = {0, 5000, 15000, 30000, 60000};
+        int videoFailures;
+        long videoStarted;
+        final Runnable resumeAvc = () -> {
+            retryScheduled = false;
+            if (session != this || pad == null || !retryVideo) return;
+            if (pad.pure() || waitingSource || restoring || firstFrame) return;
+            retryVideo = false;
+            // 首次尝试系统软解，后续用新硬解器，JPEG 保留到首帧真正显示。
+            decoder = new VideoDecoder(videoFailures == 1);
+            attachDecoder();
+            link.codec(true);
+        };
         String videoFailure;
         long clipboardUntil;
         long connectedAt;
@@ -628,16 +641,20 @@ public final class MainActivity extends Activity {
             });
         }
         private void attachDecoder() {
+            videoStarted = 0;
             decoder.attach(root, pad, () -> {
                 if (session != this) return;
+                if (videoStarted == 0) videoStarted = SystemClock.elapsedRealtime();
                 link.videoRendered();
                 confirmFrame();
             }, () -> {
                 if (session != this) return;
                 videoFailure = decoder.failure;
-                retryVideo = !videoRetried;
+                if (videoStarted != 0 && SystemClock.elapsedRealtime() - videoStarted >= 30000) videoFailures = 0;
+                videoFailures = Math.min(retryDelayMs.length, videoFailures + 1);
+                retryVideo = true;
                 link.codec(false);
-                if (!retryVideo) tip("已切换到 JPEG · " + videoFailure);
+                if (videoFailures == 2) tip("暂用 JPEG，稍后自动重试 H.264");
             });
         }
 
@@ -649,12 +666,10 @@ public final class MainActivity extends Activity {
                 pad.frame(bitmap);
                 confirmFrame();
                 // 等 JPEG 分隔两条预测帧链，避免重试时将旧流在途 P 帧交给新解码器。
-                if (retryVideo && !pad.pure()) {
-                    retryVideo = false;
-                    videoRetried = true;
-                    decoder = new VideoDecoder(true);
-                    attachDecoder();
-                    link.codec(true);
+                if (retryVideo && !pad.pure() && !retryScheduled) {
+                    retryScheduled = true;
+                    if (videoFailures == 1) resumeAvc.run();
+                    else main.postDelayed(resumeAvc, retryDelayMs[videoFailures - 1]);
                 }
             });
         }
@@ -1080,7 +1095,10 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(followTyping);
         dismissPanel();
         hideKeyboard();
-        if (session != null) session.decoder.close();
+        if (session != null) {
+            main.removeCallbacks(session.resumeAvc);
+            session.decoder.close();
+        }
         if (pad != null) {
             pad.cancel();
             root.removeView(pad);

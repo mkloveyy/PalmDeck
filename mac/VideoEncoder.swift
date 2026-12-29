@@ -12,8 +12,9 @@ struct VideoAdaptation {
         guard elapsed > 0, elapsed.isFinite, now - changedAt >= 2 else { return false }
         slow = elapsed >= 0.18 ? slow + 1 : 0
         fast = elapsed <= 0.08 ? fast + 1 : 0
-        if slow >= 3 && level > 0 { level -= 1 }
-        else if fast >= 30 && level < 3 { level += 1 }
+        // 短暂抖动不换档，持续拥塞仍可快速降档。升档至少间隔八秒。
+        if slow >= 5 && level > 0 { level -= 1 }
+        else if fast >= 30 && level < 3 && now - changedAt >= 8 { level += 1 }
         else { return false }
         changedAt = now
         slow = 0
@@ -42,8 +43,14 @@ struct VideoProfile: Equatable {
             return
         }
         let level = automatic?.level ?? (hd ? 3 : 1)
-        longest = [1280, 1600, 1920, 2560][level]
-        fps = (h264 ? [12, 20, 24, 30] : [12, 20, 16, 15])[level]
+        // 自动 H.264 先减帧，保住文字像素。手动流畅和高清仍沿用原分辨率。
+        if automatic != nil && h264 {
+            longest = [1600, 1920, 2560, 2560][level]
+            fps = [9, 15, 20, 30][level]
+        } else {
+            longest = [1280, 1600, 1920, 2560][level]
+            fps = (h264 ? [12, 20, 24, 30] : [12, 20, 16, 15])[level]
+        }
         bitrate = [1_200_000, 2_500_000, 4_000_000, 7_000_000][level]
         jpegQuality = [0.50, 0.60, 0.72, 0.83][level]
     }

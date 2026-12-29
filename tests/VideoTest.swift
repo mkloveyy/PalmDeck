@@ -10,15 +10,21 @@ enum VideoTest {
             network.acknowledge(seconds, now: Double(now))
         }
         precondition(!sample(0.8, 0) && !sample(0.05, 0) && !sample(0.2, 0) && !sample(0.25, 0))
+        precondition(!sample(0.25, 0) && !sample(0.25, 0) && network.level == 3)
         precondition(sample(0.25, 0) && network.level == 2)
+        let reduced = VideoProfile(hd: false, h264: true, automatic: network)
+        precondition(reduced.longest == 2560 && reduced.fps == 20)
         for _ in 0..<60 { precondition(!sample(0.05, 1)) }
         for t in [2, 4] {
-            precondition(!sample(0.4, t) && !sample(0.4, t) && sample(0.4, t))
+            for _ in 0..<4 { precondition(!sample(0.4, t)) }
+            precondition(sample(0.4, t))
         }
         let low = VideoProfile(hd: true, h264: true, automatic: network)
-        precondition(low.longest == 1280 && low.fps == 12)
+        precondition(low.longest == 1600 && low.fps == 9)
         for _ in 0..<60 { precondition(!sample(0.5, 6)) }
-        for t in [7, 9, 11] {
+        for _ in 0..<60 { precondition(!sample(0.05, 11)) }
+        precondition(!sample(0.12, 11))
+        for t in [12, 20, 28] {
             for _ in 0..<29 { precondition(!sample(0.05, t)) }
             precondition(sample(0.05, t))
         }

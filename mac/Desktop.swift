@@ -14,7 +14,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var unsent: (data: Data, key: Bool)?
     private var onH264: ((Data, Int, Int, Bool) -> Bool)?
     private var adaptation: VideoAdaptation?
-    private var hardwareFailed = false
+    private var encoderRetry: DispatchWorkItem?
     private var saver = false
     private var budget = VideoBudget()
     private var resumeEncoding: DispatchWorkItem?
@@ -178,7 +178,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private var profile: VideoProfile {
-        VideoProfile(hd: requestedHD, h264: onH264 != nil && !hardwareFailed, automatic: adaptation, saver: saver)
+        VideoProfile(hd: requestedHD, h264: onH264 != nil && encoderRetry == nil, automatic: adaptation, saver: saver)
     }
 
     func configureVideo(h264: Bool, adaptive: Bool, saver: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {
@@ -186,7 +186,10 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
             // 解码器请求回退，立即废弃所有待发和在途预测帧，不能等异步更新采集配置成功。
             replaceEncoding(Encoding(current.stream, current.config, current.profile))
         }
-        if self.saver != saver || adaptive != (adaptation != nil) { hardwareFailed = false }
+        if !h264 || self.saver != saver || adaptive != (adaptation != nil) {
+            encoderRetry?.cancel()
+            encoderRetry = nil
+        }
         self.saver = saver
         self.onH264 = h264 ? onH264 : nil
         if adaptive != (adaptation != nil) { adaptation = adaptive ? VideoAdaptation() : nil }
@@ -359,7 +362,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         ready = false
         requestedHD = false
         onH264 = nil
-        hardwareFailed = false
+        encoderRetry?.cancel()
+        encoderRetry = nil
         saver = false
         adaptation = nil
         qualityReply = nil
@@ -375,12 +379,11 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private func fail(_ reason: String) {
         // 窗口消失时保留本次会话回调，禁止主动切至其他来源，等待手机重新选择。
         let report = onError, deliver = onFrame, hd = requestedHD
-        let sendVideo = onH264, adaptive = adaptation, failed = hardwareFailed, saving = saver
+        let sendVideo = onH264, adaptive = adaptation, saving = saver
         stop()
         requestedHD = hd
         onH264 = sendVideo
         adaptation = adaptive
-        hardwareFailed = failed
         saver = saving
         onFrame = deliver
         onError = report
@@ -400,11 +403,11 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let full = context.jpegRepresentation(of: image, colorSpace: colorSpace,
                                                     options: [quality: profile.jpegQuality]) else { return nil }
         let longest = max(image.extent.width, image.extent.height)
-        let scale = (profile.bitrate <= 2_500_000 ? 896.0 : 1152.0) / longest
+        let scale = (profile.bitrate <= 2_500_000 ? 1152.0 : 1600.0) / longest
         guard full.count > min(100_000, profile.bitrate / 32), scale < 1 else { return (full, nil) }
         let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: true)
         guard let preview = context.jpegRepresentation(of: small, colorSpace: colorSpace,
-                                                        options: [quality: 0.48]), preview.count < full.count
+                                                        options: [quality: 0.60]), preview.count < full.count
         else { return (full, nil) }
         return (preview, full)
     }
@@ -483,7 +486,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         guard let pixels = frameLock.withLock({ defer { pending = nil }; return pending }) else { return }
         busy = true
-        let h264 = current.profile.h264 && onH264 != nil && !hardwareFailed
+        let h264 = current.profile.h264 && onH264 != nil && encoderRetry == nil
         frames.async {
             if h264 && current.encoder == nil {
                 current.encoder = VideoEncoder(width: config.width, height: config.height, profile: current.profile)
@@ -512,8 +515,15 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                         self.onFrame?(jpeg.preview)
                         if let detail = jpeg.detail { self.restoreDetail(detail, current: current) }
                     }
-                    if h264 {
-                        self.hardwareFailed = true
+                    if h264 && self.onH264 != nil {
+                        // 编码器暂时不可用时继续发 JPEG。仅在手机仍请求 H.264 时恢复。
+                        let retry = DispatchWorkItem { [weak self] in
+                            guard let self else { return }
+                            self.encoderRetry = nil
+                            if self.onH264 != nil { self.applyQuality() }
+                        }
+                        self.encoderRetry = retry
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: retry)
                         self.applyQuality()
                     }
                 }

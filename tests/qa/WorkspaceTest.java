@@ -315,7 +315,7 @@ public class WorkspaceTest {
         checkScreenshots(false,false);
     }
 
-    @Test public void videoFailureRetriesOnlyAfterJpegAndOnlyOnce() throws Exception {
+    @Test public void videoFailureRetriesAfterJpegWithBackoff() throws Exception {
         field(Link.class,"features").setBoolean(link,true);
         callbacks.features();
         packets.clear();
@@ -334,6 +334,43 @@ public class WorkspaceTest {
         assertFalse(pad.displayingAvc());
         activity.showTools();
         assertNotNull(find(root,"上次解码中断 · 缺少新画面的关键帧"));
+        activity.onBackPressed();
+        callbacks.frame(jpeg);
+        ShadowLooper.idleMainLooper(4,TimeUnit.SECONDS);
+        assertTrue(java.util.Arrays.toString(packets.peekFirst()), packets.isEmpty());
+        ShadowLooper.idleMainLooper(1,TimeUnit.SECONDS);
+        assertArrayEquals(new byte[]{18,1},packets.removeFirst());
+        assertFalse(field(VideoDecoder.class,"retry").getBoolean(field(callbacks.getClass(),"decoder").get(callbacks)));
+        callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
+        ShadowLooper.idleMainLooper();
+        assertArrayEquals(new byte[]{18,0},packets.removeFirst());
+        ShadowLooper.idleMainLooper(20,TimeUnit.SECONDS);
+        assertTrue("等待 JPEG 分隔旧帧",packets.isEmpty());
+        callbacks.frame(jpeg);
+        ShadowLooper.idleMainLooper(14,TimeUnit.SECONDS);
+        assertTrue(packets.isEmpty());
+        ShadowLooper.idleMainLooper(1,TimeUnit.SECONDS);
+        assertArrayEquals(new byte[]{18,1},packets.removeFirst());
+        assertTrue(packets.isEmpty());
+        for (int delay : new int[]{30,60,60}) {
+            callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
+            ShadowLooper.idleMainLooper();
+            assertArrayEquals(new byte[]{18,0},packets.removeFirst());
+            callbacks.frame(jpeg);
+            ShadowLooper.idleMainLooper(delay-1,TimeUnit.SECONDS);
+            assertTrue(packets.isEmpty());
+            callbacks.frame(jpeg);
+            ShadowLooper.idleMainLooper(1,TimeUnit.SECONDS);
+            assertArrayEquals(new byte[]{18,1},packets.removeFirst());
+            assertTrue(packets.isEmpty());
+        }
+        callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
+        ShadowLooper.idleMainLooper();
+        callbacks.frame(jpeg);
+        Runnable retry = (Runnable)field(callbacks.getClass(),"resumeAvc").get(callbacks);
+        assertTrue(main.hasCallbacks(retry));
+        activity.onBackPressed();
+        assertFalse(main.hasCallbacks(retry));
     }
 
     @Test public void saverRequiresConfirmationAndPersists() throws Exception {

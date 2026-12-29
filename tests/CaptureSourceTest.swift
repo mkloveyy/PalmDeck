@@ -76,8 +76,13 @@ enum CaptureSourceTest {
             let source = CGImageSourceCreateWithData(data as CFData, nil)!
             return CGImageSourceCreateImageAtIndex(source, 0, nil)!.width
         }
-        precondition(width(pair.preview) == 896 && width(pair.detail!) == 1600)
+        precondition(width(pair.preview) == 1152 && width(pair.detail!) == 1600)
         precondition(pair.preview.count < pair.detail!.count)
+        let hd = VideoProfile(hd: true, h264: false)
+        precondition(desktop.jpeg(image, profile: hd)?.detail == nil)
+        let wide = image.transformed(by: CGAffineTransform(scaleX: 1.2, y: 1.2))
+        let widePair = desktop.jpeg(wide, profile: hd)!
+        precondition(width(widePair.preview) == 1600 && width(widePair.detail!) == 1920)
         let small = image.cropped(to: CGRect(x: 0, y: 0, width: 160, height: 100))
         precondition(desktop.jpeg(small, profile: saver)?.detail == nil)
         print("JPEG 运动预览与静止清晰图通过", pair.preview.count, pair.detail!.count)
