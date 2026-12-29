@@ -7,33 +7,35 @@ enum VideoTest {
     static func main() throws {
         var mac = MacAdaptation()
         for _ in 0..<20 { precondition(mac.sample(elapsed: 0.23, bytes: 250000, queued: 0, now: 0) == nil) }
-        for step in 0..<3 {
+        for step in 0..<4 {
             for _ in 0..<5 {
                 _ = mac.sample(elapsed: step == 0 ? 0.03 : 0.4, bytes: 500, queued: step == 0 ? 300000 : 0, now: Double(step*2))
             }
-            precondition(mac.current.mbps == [7,4,2][step] && mac.current.width == [2560,2560,1920][step])
+            precondition(mac.current.mbps == [10,7,4,2][step] && mac.current.width == [2560,2560,2560,1920][step])
         }
-        for step in 1...3 {
-            for _ in 0..<30 { _ = mac.sample(elapsed: 0.04, bytes: 100, queued: 0, now: Double(4 + step*8)) }
-            precondition(mac.current.mbps == [4,7,10][step-1])
+        for step in 1...4 {
+            for _ in 0..<30 { _ = mac.sample(elapsed: 0.04, bytes: 100, queued: 0, now: Double(6 + step*8)) }
+            precondition(mac.current.mbps == [4,7,10,12][step-1])
         }
         print("PASS Mac 单帧发送耗时补偿、积压降档和恢复")
         let highRate = MacStream(12,60,2560)!
         precondition(highRate.legacy == MacStream(10,45,2560)!)
         precondition(VideoProfile(hd:false,h264:true,mac:highRate).fps == 60)
         var boost = MacAdaptation()
-        for t in 0...90 { _ = boost.sample(elapsed:0.03,bytes:2000,queued:0,now:Double(t)) }
-        precondition(boost.current == highRate.legacy)
-        for t in 1...65 { _ = boost.sample(elapsed:0.035,bytes:12000,queued:0,now:90 + Double(t)/45) }
+        precondition(boost.current == highRate && mac.current == highRate)
+        for t in 1...4 { _ = boost.sample(elapsed:0.30,bytes:12000,queued:360000,now:Double(t)/30) }
         precondition(boost.current == highRate)
-        for t in 1...5 { _ = boost.sample(elapsed:0.30,bytes:12000,queued:360000,now:94 + Double(t)/30) }
+        _ = boost.sample(elapsed:0.30,bytes:12000,queued:360000,now:1)
         precondition(boost.current == highRate.legacy)
+        for t in 1...40 { _ = boost.sample(elapsed:0.045,bytes:2000,queued:0,now:3 + Double(t)/30) }
+        precondition(boost.current == highRate.legacy)
+        precondition(boost.sample(elapsed:0.045,bytes:2000,queued:0,now:9) == highRate)
         var window = MacFrameWindow()
         for _ in 0..<4 { window.observe(fps:60,elapsed:0.041,queued:0) }
         precondition(window.limit == 3)
         window.observe(fps:60,elapsed:0.041,queued:10000)
         precondition(window.limit == 2)
-        print("PASS 静止不提档、持续刷新升至 12 Mbps / 60 fps、拥塞退档和在途帧数")
+        print("PASS 自动 12 Mbps / 60 fps 起步、短暂抖动、持续拥塞退档、冷却恢复和在途帧数")
         var network = VideoAdaptation()
         func sample(_ seconds: TimeInterval, _ now: Int) -> Bool {
             network.acknowledge(seconds, now: Double(now))

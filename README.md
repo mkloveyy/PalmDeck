@@ -4,7 +4,7 @@
 
 **用另一台 Mac 或 Android 手机通过 Tailscale 操作 Mac。** 两端可以同时连接。Mac 控制端可随时切换自动和固定画质，最高 12 Mbps、60 fps。手机竖屏时在上面看桌面，拇指在下面滑动，点小按钮时手指不会挡住它。横过手机，整块屏幕都能当触控板。坐回 Mac 前，还可以关掉画面继续操作。
 
-**[Mac 通用版 0.7.1](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.1/PalmDeck-0.7.1-macOS-universal.zip) · [Android 0.5.8 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.1/PalmDeck-0.5.8.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.1) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.1/SHA256SUMS)
+**[Mac 通用版 0.7.2](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.2/PalmDeck-0.7.2-macOS-universal.zip) · [Android 0.5.8 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.2/PalmDeck-0.5.8.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.2) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.2/SHA256SUMS)
 
 ![竖屏滑动指针、放大窗口并勾选清单，横屏切换纯触控板](assets/demo.gif)
 
@@ -21,12 +21,12 @@
 
 两端同时连接时共享指针和键盘焦点，一端拖拽时另一端的输入暂时停用。发送上限只针对 Mac 会话，手机流量、网络封装和重传另计。
 
-### Mac 0.7.1 会话工具
+### Mac 0.7.2 会话工具
 
-如果两台 Mac 都在用 0.7.0，只需将控制端升级到 0.7.1，即可修复输入法和 ⌘Tab 开关未生效的问题。请保留应用数据、钥匙串和原地址。已配对的 Mac 留空配对码，手机可继续用 0.5.8。与 Mac 0.6.0 混用时保留旧版基本功能。
+全键盘接管需要更新控制端，自动画质从 12 Mbps、60 fps 起步需要更新主机。主机 0.7.0 和 0.7.1 仍从 10 Mbps、45 fps 起步。请保留应用数据、钥匙串和原地址。已配对的 Mac 留空配对码，手机可继续用 0.5.8。与 Mac 0.6.0 混用时保留旧版基本功能。
 
 - 在顶栏选择主屏、副屏或单个窗口。「本机输入法」在控制端选词，「远程输入法」由主机选词。选好后点一下远程输入框。要切换主机输入法，可在「快捷键」中点「⌃ 空格」。
-- 在底栏随时切换自动或固定。自动从 10 Mbps、45 fps 起步，持续刷新且网络稳定时尝试 12 Mbps、60 fps。降到 7、4、2 Mbps 时帧率上限分别为 45、30、15 fps。固定可选 1–12 Mbps 和最高 60 fps。右侧显示上限，左侧显示实际接收值。
+- 在底栏随时切换自动或固定。主机 0.7.2 的自动档从 12 Mbps、60 fps 起步，拥塞时逐级降到 10、7、4、2 Mbps，对应 45、45、30、15 fps。网络稳定后逐级恢复。固定可选 1–12 Mbps 和最高 60 fps。右侧显示上限，左侧显示实际接收值。
 - 共享整屏时点一下远程画面，按住 ⌥ 反复按 Tab 切换应用，加 ⇧ 反向选择，松手确认，Esc 取消。单窗口模式请从画面列表换窗口。「立即发送到远程 Mac」中的命令点一次执行一次。
 - Mac 控制端 0.7.2 的「快捷键」可选「仅接管 ⌘Tab」或「全键盘接管」，默认关闭，需在控制端允许辅助功能。全键盘模式下点一下远程画面，顶栏显示「接管中」后再按键。鼠标移出画面或窗口失焦时暂停，重新点击画面恢复。断线或切换画面来源后需重新开启全键盘接管。
 - 全键盘接管会把 ⌘Tab、⌘/⌃ 空格、⌃ 方向键、⌘ 反引号、⌃⌘F、⌘M/H/W/Q 发到远程 Mac。**⌘W 会关闭远程窗口，⌘Q 会退出远程应用。** 输入法单独选择。锁屏、截屏和强制退出等系统组合键不在接管范围内。
@@ -42,7 +42,7 @@
 
 ## 手机端功能
 
-**Mac 0.7.1 搭配 Android 0.5.8。** Mac 开盖运行、只有显示器熄灭时，手机通过验证并请求画面后会尝试点亮实体屏幕，最多等待 3 秒。等待连接和仅键鼠模式不会主动点亮屏幕。此功能不能唤醒已睡眠的整机，也不会解锁 Mac。
+**Mac 0.7.2 搭配 Android 0.5.8。** Mac 开盖运行、只有显示器熄灭时，手机通过验证并请求画面后会尝试点亮实体屏幕，最多等待 3 秒。等待连接和仅键鼠模式不会主动点亮屏幕。此功能不能唤醒已睡眠的整机，也不会解锁 Mac。
 
 新旧版本可以搭配使用，连接 0.4 系列时继续用 JPEG 传画面。
 
@@ -65,13 +65,13 @@
 | 平台 | 安装要求 | 已验证范围 |
 | --- | --- | --- |
 | Android | Android 9（API 28）及以上，无品牌限制 | 0.5.8 通过 60 项 Android 15（API 35）模拟测试 |
-| Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | 0.7.1 在 Apple 芯片上通过模拟双端并发和 H.264 回环测试。两台实体 Mac 加手机同时控制、Intel 真机尚待验证 |
+| Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | 0.7.2 在 Apple 芯片上通过模拟双端并发和 H.264 回环测试。两台实体 Mac 加手机同时控制、Intel 真机尚待验证 |
 
 最低版本是安装要求，未逐一测试所有系统和机型。两台设备都需运行 [Tailscale](https://tailscale.com/download)。无需部署 PalmDeck 服务器，也无需打开 macOS 的「屏幕共享」。
 
 **从旧版升级。** 直接覆盖安装 `PalmDeck-0.5.8.apk`，不要卸载或清除数据。手机可先连旧 Mac，使用前台断网重连和画中画。旧手机仍能连接新版 Mac 的普通共享模式。选窗口和副屏、系统声音、组合键、光标跟随及 Mac 端的仅键鼠模式需要两端均为 0.4.0 或更高版本。保留同一台设备上的原签名、地址和应用数据即可沿用配对。
 
-Intel 和 Apple 芯片都下载 `PalmDeck-0.7.1-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
+Intel 和 Apple 芯片都下载 `PalmDeck-0.7.2-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
 
 1. 在 Mac 解压 ZIP，将 `PalmDeck.app` 放到个人「应用程序」目录（`~/Applications`）再打开。升级时先退出旧版，再替换同一位置的应用。
 2. 把 APK 传到手机，例如通过 [Taildrop](https://tailscale.com/docs/features/taildrop)。在文件管理中打开 APK。升级时直接覆盖安装，保留应用数据。
@@ -170,7 +170,7 @@ PalmDeck 和 MeowDisplay 都能通过 Tailscale 连接，也都可以关掉画�
 ```sh
 ./build.sh --init-key   # 仅首次创建本机 Android 签名并构建
 ./build-mac.sh          # 分别编译 arm64 和 x86_64，合成一个通用应用后签名
-./package.sh            # 检查两种架构，生成 build/release/0.7.1/ 下的安装包和校验文件
+./package.sh            # 检查两种架构，生成 build/release/0.7.2/ 下的安装包和校验文件
 ```
 
 后续用 `./build.sh` 构建 APK。备份 `.tools/signing/`，不要提交或分享。脚本拒绝覆盖已有密钥，并核对签名、包名和版本号。Android 只能用[相同签名](https://developer.android.com/studio/publish/app-signing)直接覆盖旧版。自己的签名无法覆盖其他人签名的 APK。

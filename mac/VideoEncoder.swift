@@ -3,7 +3,8 @@ import VideoToolbox
 
 // 画面 ACK 反映网络传输和排队耗时。降档快、恢复慢，避免网络抖动导致频繁重建解码器。
 struct VideoAdaptation {
-    private(set) var level = 3
+    private(set) var level: Int
+    init(level: Int = 3) { self.level = level }
     private var slow = 0
     private var fast = 0
     private var changedAt: TimeInterval = -.infinity
@@ -210,23 +211,15 @@ final class VideoEncoder {
 // 控制端只在解码后回 ACK。扣除单帧按上限发完所需的时间，另看发送器中仍然积压的字节。
 struct MacAdaptation {
     private static let steps = [MacStream(2,15,1920)!, MacStream(4,30,2560)!, MacStream(7,45,2560)!, MacStream(10,45,2560)!, MacStream(12,60,2560)!]
-    private var state = VideoAdaptation()
-    private var rapidFrames = 0
-    private var previous = -Double.infinity
+    private var state = VideoAdaptation(level: steps.count - 1)
     var current: MacStream { Self.steps[state.level] }
 
     mutating func sample(elapsed: Double, bytes: Int, queued: Int,
                          now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> MacStream? {
         let perSecond = Double(current.mbps * 125000)
         let delay = max(0.001, elapsed - Double(bytes) / perSecond, Double(queued) / perSecond)
-        // 只有在连续刷新且解码回执及时的情况下才尝试 60 fps，避免静止时反复重建编码器。
-        if state.level == 3 && now - previous <= 0.075 && elapsed <= 0.05 && queued < 12500 {
-            rapidFrames = min(60, rapidFrames + 1)
-        } else { rapidFrames = 0 }
-        previous = now
-        let ceiling = rapidFrames == 60 ? 4 : 3
-        guard state.acknowledge(delay, ceiling: ceiling, now: now) else { return nil }
-        rapidFrames = 0
+        // Mac 从最高档起步，降档后按相同的延迟和冷却条件逐级恢复。
+        guard state.acknowledge(delay, ceiling: Self.steps.count - 1, now: now) else { return nil }
         return current
     }
 }
