@@ -4,7 +4,7 @@
 
 **用另一台 Mac 或 Android 手机通过 Tailscale 操作 Mac。** 两端可以同时连接。Mac 控制端可随时切换自动和固定画质，两端使用 0.7.5 或更高版本时最高 15 Mbps、60 fps。手机竖屏时在上面看桌面，拇指在下面滑动，点小按钮时手指不会挡住它。横过手机，整块屏幕都能当触控板。坐回 Mac 前，还可以关掉画面继续操作。
 
-**[Mac 通用版 0.7.7](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.7/PalmDeck-0.7.7-macOS-universal.zip) · [Android 0.5.8 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.7/PalmDeck-0.5.8.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.7) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.7/SHA256SUMS)
+**[Mac 通用版 0.7.8](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.8/PalmDeck-0.7.8-macOS-universal.zip) · [Android 0.5.8 APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.8/PalmDeck-0.5.8.apk)** · [发布说明](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.7.8) · [SHA256SUMS](https://github.com/mkloveyy/PalmDeck/releases/download/v0.7.8/SHA256SUMS)
 
 ![竖屏滑动指针、放大窗口并勾选清单，横屏切换纯触控板](assets/demo.gif)
 
@@ -39,7 +39,7 @@
 - **自动同步剪贴板** 主机需手动勾选「允许自动双向同步剪贴板」。免码连接时，控制端 0.7.4 默认开启同步，之前在「传输」中关过则保持关闭。控制端 0.7.3 需首次手动开启。连接前勾选「本次暂停剪贴板同步」可暂停到本次会话结束，网络重试期间保持暂停。看到「同步中」后，两端新复制的文字和图片（最大 8 MiB）会覆盖对方剪贴板，切到其他应用时也会同步。连接前的内容、文件和标为私密或临时的内容会跳过。**普通文本中的密码仍可能同步**。任一端关闭即可停用，断开时暂停，同一配对免码重连后恢复。撤销配对会清除主机许可。
 - 控制端点「传输」手动发送或取回文字、图片，最大 8 MiB，会覆盖接收方剪贴板。⌘C、⌘V 仍用于远程应用。将单个普通文件拖入发送端的 PalmDeck 窗口，或在传输面板选文件，接收方需在 60 秒内选择新文件名。最大 512 MiB，不覆盖已有文件，不自动打开。断开后需重新发送。
 
-### 本机黑屏（Mac 主机 0.7.8 试用）
+### 本机黑屏（Mac 主机 0.7.8）
 
 所有控制端都用已配对设备免码连接并出画后，在远程画面里打开主机的 PalmDeck，点「实时统计」旁的「本机黑屏」。每次手动开启。单窗口模式下请先切回显示器，以便看到主机面板。
 
@@ -55,7 +55,7 @@
 
 ## 手机端功能
 
-**Mac 0.7.7 搭配 Android 0.5.8。** Mac 开盖运行、只有显示器熄灭时，手机通过验证并请求画面后会尝试点亮实体屏幕，最多等待 3 秒。等待连接和仅键鼠模式不会主动点亮屏幕。此功能不能唤醒已睡眠的整机，也不会解锁 Mac。
+**Mac 0.7.8 搭配 Android 0.5.8。** Mac 开盖运行、只有显示器熄灭时，手机通过验证并请求画面后会尝试点亮实体屏幕，最多等待 3 秒。等待连接和仅键鼠模式不会主动点亮屏幕。此功能不能唤醒已睡眠的整机，也不会自动解锁 Mac。
 
 新旧版本可以搭配使用，连接 0.4 系列时继续用 JPEG 传画面。
 
@@ -78,13 +78,13 @@
 | 平台 | 安装要求 | 已验证范围 |
 | --- | --- | --- |
 | Android | Android 9（API 28）及以上，无品牌限制 | 0.5.8 通过 60 项 Android 15（API 35）模拟测试 |
-| Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | 0.7.7 在 Apple 芯片上通过模拟双端并发和 H.264 回环测试。两台实体 Mac 加手机同时控制、Intel 真机尚待验证 |
+| Mac | [macOS 14.0](https://support.apple.com/zh-cn/105113) 及以上，Intel（x86_64）和 Apple 芯片（arm64） | 0.7.8 在 Apple 芯片上通过模拟双端并发和 H.264 回环测试。两台实体 Mac 加手机同时控制、Intel 真机尚待验证 |
 
 最低版本是安装要求，未逐一测试所有系统和机型。两台设备都需运行 [Tailscale](https://tailscale.com/download)。无需部署 PalmDeck 服务器，也无需打开 macOS 的「屏幕共享」。
 
 **从旧版升级。** 直接覆盖安装 `PalmDeck-0.5.8.apk`，不要卸载或清除数据。手机可先连旧 Mac，使用前台断网重连和画中画。旧手机仍能连接新版 Mac 的普通共享模式。选窗口和副屏、系统声音、组合键、光标跟随及 Mac 端的仅键鼠模式需要两端均为 0.4.0 或更高版本。保留同一台设备上的原签名、地址和应用数据即可沿用配对。
 
-Intel 和 Apple 芯片都下载 `PalmDeck-0.7.7-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
+Intel 和 Apple 芯片都下载 `PalmDeck-0.7.8-macOS-universal.zip`。替换 Mac 应用会短暂断开现有会话，重开后请点「开启连接」。
 
 1. 在 Mac 解压 ZIP，将 `PalmDeck.app` 放到个人「应用程序」目录（`~/Applications`）再打开。升级时先退出旧版，再替换同一位置的应用。
 2. 把 APK 传到手机，例如通过 [Taildrop](https://tailscale.com/docs/features/taildrop)。在文件管理中打开 APK。升级时直接覆盖安装，保留应用数据。
@@ -142,7 +142,7 @@ Mac 会为已配对的手机记住「Mac 唤醒后恢复等待」和系统声音
 
 **请留意共享范围。** 初次连接普通共享模式会显示主屏。打开来源列表会把可选窗口标题发给发起请求的控制端。单窗口只限制采集画面，不能隔离 Mac 的全局快捷键或取代系统账户权限。即使只看一个窗口，声音仍可能包含其他应用和通知。48 kHz 双声道 PCM 每分钟约 11.5 MB，另计画面和网络开销。
 
-**出门前**，用 Mac 的「出门前检查」确认地址、授权和监听状态，关掉手机 Wi-Fi 试连一次。可选登录时启动应用，仍需手动开启共享。已配对时，可让本次共享在 Mac 唤醒后等候解锁和网络恢复，最多等待 60 秒。不能远程唤醒或解锁 Mac。关闭控制面板后应用仍在菜单栏运行，请点「停止共享」或退出以结束监听。
+**出门前**，用 Mac 的「出门前检查」确认地址、授权和监听状态，关掉手机 Wi-Fi 试连一次。可选登录时启动应用，仍需手动开启共享。已配对时，可让本次共享在 Mac 唤醒后等候解锁和网络恢复，最多等待 60 秒。如果 Mac 仍在运行且共享未停止，已配对设备可能在锁屏期间重连并显示登录界面。仍需通过 macOS 身份验证。关闭控制面板后应用仍在菜单栏运行，请点「停止共享」或退出以结束监听。
 
 ## 怎么选远控工具
 
@@ -183,7 +183,7 @@ PalmDeck 和 MeowDisplay 都能通过 Tailscale 连接，也都可以关掉画�
 ```sh
 ./build.sh --init-key   # 仅首次创建本机 Android 签名并构建
 ./build-mac.sh          # 分别编译 arm64 和 x86_64，合成一个通用应用后签名
-./package.sh            # 检查两种架构，生成 build/release/0.7.7/ 下的安装包和校验文件
+./package.sh            # 检查两种架构，生成 build/release/0.7.8/ 下的安装包和校验文件
 ```
 
 后续用 `./build.sh` 构建 APK。备份 `.tools/signing/`，不要提交或分享。脚本拒绝覆盖已有密钥，并核对签名、包名和版本号。Android 只能用[相同签名](https://developer.android.com/studio/publish/app-signing)直接覆盖旧版。自己的签名无法覆盖其他人签名的 APK。
