@@ -146,6 +146,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     private var marked = ""
     private var image: CGImage?
     private var button: UInt8 = 0
+    private var commandClick: NSPoint?
     private var point = NSPoint.zero
     private var wheel = CGPoint.zero
     override var acceptsFirstResponder: Bool { true }
@@ -210,6 +211,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
         // 低两位是按钮，其余四位与键盘修饰键一致。老主机只接受 0、1、2。
         let flags: UInt8 = (button != 0 || value != 0) && session?.supportsPointerModifiers == true
             ? Self.modifiers(modifiers) : 0
+        if value == 0 { commandClick = nil }
         button = value
         output?([1, UInt8(x >> 8), UInt8(x & 255), UInt8(y >> 8), UInt8(y & 255), value | (flags << 2)])
     }
@@ -227,8 +229,16 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     private func pointer(_ event: NSEvent, _ value: UInt8) {
         let p = convert(event.locationInWindow, from: nil)
         guard button != 0 || picture.frame.contains(p) else { return }
+        var flags = event.modifierFlags
+        // 网页可能按 mouseUp 判断是否打开新标签。仅保留原地左键点击的 ⌘，拖动仍跟随当前按键。
+        if event.type == .leftMouseDown {
+            commandClick = value == 1 && flags.contains(.command) ? p : nil
+        } else if let start = commandClick {
+            if hypot(p.x - start.x, p.y - start.y) > 3 { commandClick = nil }
+            else if event.type == .leftMouseUp && button == 1 { flags.insert(.command) }
+        }
         point = p
-        sendPointer(value, modifiers: event.modifierFlags)
+        sendPointer(value, modifiers: flags)
     }
     override func mouseExited(with event: NSEvent) {
         if mode == .full { stopRouting(); inputContext?.discardMarkedText(); unmarkText() }

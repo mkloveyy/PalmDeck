@@ -156,6 +156,28 @@ import VideoToolbox
             ["modified \(b) \(f)", "modified \(b) \(f)", "modified 0 \(f)"]
         }
         wait("组合点击、拖动与释放") { events.dropFirst(start).filter { $0.hasPrefix("modified ") } == clicks }
+        // 浏览器可能以松开鼠标时的修饰键判定点击。提前松 ⌘ 也要保留组合点击。
+        func commandClick(drag: Bool) {
+            let p = canvas.convert(NSPoint(x:canvas.bounds.midX,y:canvas.bounds.midY),to:nil)
+            func mouse(_ type: NSEvent.EventType, _ offset: CGFloat, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+                NSEvent.mouseEvent(with:type,location:NSPoint(x:p.x+offset,y:p.y),modifierFlags:flags,timestamp:0,
+                    windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            }
+            canvas.mouseDown(with:mouse(.leftMouseDown,0,.command))
+            if drag { canvas.mouseDragged(with:mouse(.leftMouseDragged,30,[])) }
+            canvas.mouseUp(with:mouse(.leftMouseUp,0,[]))
+        }
+        start = events.count
+        commandClick(drag:false)
+        clickCanvas()
+        commandClick(drag:true)
+        link.input([13,37,1])
+        wait("先松 ⌘ 保留短点击，下一次普通点击和拖动不继承") {
+            events.dropFirst(start).filter { $0.hasPrefix("modified ") } == ["modified 1 1","modified 0 1","modified 1 1"]
+                && keyboardEvents() == ["shortcut 37 1"]
+        }
+        print("PASS 先松 ⌘ 的组合点击、普通点击和拖动隔离")
+        start = events.count
         // 地址栏、新标签、恢复标签、刷新、查找、前进后退、缩放及编辑。
         let keys: [UInt16] = [37,17,15,3,33,30,24,27,29,0,7,8,9,6]
         for code in keys { precondition(view.performKeyEquivalent(with:keyEvent(code,.command))) }
