@@ -22,6 +22,11 @@ final class Server {
     var status: ((String, String?, Bool) -> Void)?
     var running: Bool { listener != nil }
     var phoneConnected: Bool { phone.active }
+    var macExchange: MacExchange { viewer.exchange }
+    var macAccess: UInt8 {
+        get { viewer.access }
+        set { viewer.access = newValue }
+    }
     var macConnected: Bool { viewer.active }
     var macPeer: String {
         get { viewer.macPeer }
@@ -120,6 +125,7 @@ final class Server {
     }
 
     func forgetMac() {
+        macAccess = 0
         viewer.forgetMac()
         if running { rotateCode(); report() }
     }
@@ -135,6 +141,7 @@ final class Server {
         listener = nil
         phone.stop(phoneReason)
         viewer.stop(nil)
+        macAccess = 0
         pin = ""
         status?(message, nil, false)
     }
@@ -155,6 +162,33 @@ private final class PeerSession {
     var macPeer = ""
     let fromMac: Bool
     private var pacer: MacPacer?
+    private var modern = false
+    private var frameWindow = MacFrameWindow()
+    private var adaptiveMac: MacAdaptation?
+    let exchange = MacExchange(host: true)
+    var access: UInt8 = 0 { didSet { updateAccess() } }
+
+    private func updateAccess() {
+        guard active, modern else { return }
+        let mask: UInt8 = pairedSession && macTrusted ? access : 0
+        allowSystemSound = mask & 4 != 0
+        exchange.permissions = mask
+        send(Data([25, mask | 0x80])) // 高位表示支持按住 ⌘ 连续切换
+    }
+
+    private func apply(_ settings: MacStream) {
+        if pacer == nil, let client {
+            pacer = MacPacer(client, mbps: settings.mbps) { [weak self, weak client] in
+                if let self, let client, self.client === client { self.disconnect() }
+            }
+        }
+        frameWindow = MacFrameWindow()
+        pacer?.mbps = settings.mbps
+        desktop.macStream = settings
+        send(Data([24] + settings.packet.dropFirst()))
+        if video { configureVideo() }
+        else if !inputOnly { setVideo(true) }
+    }
     var macTrusted: Bool { viewerKey != nil }
     private var viewerKey: P256.Signing.PublicKey? {
         guard let der = defaults.data(forKey: macKey), !macPeer.isEmpty,
@@ -174,7 +208,7 @@ private final class PeerSession {
     var preferenceDevice: Data? { (fromMac || temporarySession) ? nil : phoneKey?.derRepresentation }
     private var lastReceived = Date()
     private var heartbeat: Timer?
-    private var sentFrames: [TimeInterval] = []
+    private var sentFrames: [(time: TimeInterval, bytes: Int)] = []
     private var latest: Data?
     private var video = false
     private var hd: Bool? // nil 表示客户端没有协商画质控制
@@ -203,7 +237,7 @@ private final class PeerSession {
     private enum FrameGate { case open, waitingForFrame, waitingForAck }
     private var frameGate = FrameGate.open
     private var sourceLost = false
-    private var canInput: Bool { other?.lastButton == 0 && (!fromMac || (video && sentCodec != nil)) && !waitingForSource && !switching && frameGate == .open && !sourceLost }
+    private var canInput: Bool { other?.lastButton == 0 && other?.desktop.switchingApps != true && (!fromMac || (video && sentCodec != nil)) && !waitingForSource && !switching && frameGate == .open && !sourceLost }
 
     init(defaults: UserDefaults, fromMac: Bool) {
         self.fromMac = fromMac
@@ -309,6 +343,7 @@ private final class PeerSession {
         }
         canRegister = false
         if fromMac {
+            access = 0
             defaults.set(key.derRepresentation, forKey: macKey)
             defaults.set(macPeer, forKey: "trustedViewerIP")
             send(Data([7, 1]))
@@ -351,19 +386,28 @@ private final class PeerSession {
 
     private func next() {
         read(1) { tag in
-            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7, 4]
+            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7, 4, 1, 2]
             let kind = Int(tag[0])
             guard sizes.indices.contains(kind), kind != 0, kind <= 10 || self.extended,
                   kind <= 17 || self.features,
-                  kind != 21 || self.fromMac,
-                  !self.fromMac || [1,2,3,4,7,9,13,15,18,21].contains(kind) else {
+                  kind < 21 || self.fromMac,
+                  !self.fromMac || [1,2,3,4,7,9,13,15,18,21].contains(kind) || (self.modern && [11,12,14,17,22,23].contains(kind)) else {
                 self.disconnect(); return
             }
             if sizes[kind] == 0 {
                 if kind == 7 && !self.sentFrames.isEmpty {
                     let sent = self.sentFrames.removeFirst()
                     if self.features && self.video {
-                        self.desktop.acknowledgeFrame(elapsed: ProcessInfo.processInfo.systemUptime - sent)
+                        let elapsed = ProcessInfo.processInfo.systemUptime - sent.time
+                        if let cfg = self.desktop.macStream {
+                            self.frameWindow.observe(fps: cfg.fps, elapsed: elapsed, queued: self.pacer?.remaining ?? 0)
+                        }
+                        self.desktop.acknowledgeFrame(elapsed: elapsed)
+                        if !self.switching, self.frameGate == .open,
+                           let settings = self.adaptiveMac?.sample(elapsed: elapsed, bytes: sent.bytes,
+                                                                   queued: self.pacer?.remaining ?? 0) {
+                            self.apply(settings)
+                        }
                     }
                     self.flushFrame()
                 }
@@ -381,16 +425,20 @@ private final class PeerSession {
                     guard let settings = MacStream(Int(body[0]), Int(body[1]), number(2)) else {
                         self.disconnect(); return
                     }
-                    if self.pacer == nil, let client = self.client {
-                        self.pacer = MacPacer(client, mbps: settings.mbps) { [weak self, weak client] in
-                            if let self, let client, self.client === client { self.disconnect() }
-                        }
+                    self.adaptiveMac = nil
+                    self.apply(settings)
+                case 22:
+                    guard body == [1] else { self.disconnect(); return }
+                    self.adaptiveMac = MacAdaptation()
+                    self.apply(MacAdaptation().current)
+                case 23:
+                    let n = number(0)
+                    guard (5...32773).contains(n) else { self.disconnect(); return }
+                    self.read(n) { bytes in
+                        self.exchange.receive(Data(bytes))
+                        self.next()
                     }
-                    self.pacer?.mbps = settings.mbps
-                    self.desktop.macStream = settings
-                    self.send(Data([24] + body))
-                    if self.video { self.configureVideo() }
-                    else if !self.inputOnly { self.setVideo(true) }
+                    return
                 case 1, 20:
                     guard self.canInput else { break }
                     let mask = Int(body[4])
@@ -451,11 +499,24 @@ private final class PeerSession {
                     let id = body.dropFirst().reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
                     self.selectSource(kind: body[0], id: id)
                 case 13:
-                    if self.canInput && body[0] < 128 && body[1] <= 15 {
+                    // Mac 专用的切换动作。松开和取消不依赖当前画面或输入焦点。
+                    if self.modern && body[0] == 55 {
+                        let action = body[1]
+                        if action == 0 || action == 8 || (self.canInput && self.lastButton == 0) {
+                            self.desktop.switchApplication(action)
+                        }
+                    } else if self.canInput && body[0] < 128 && body[1] <= 15 {
                         self.desktop.shortcut(key: body[0], flags: body[1])
                     }
                 case 14: self.setSound(body[0] == 1)
-                case 15: self.send(Data([14] + body))
+                case 15:
+                    // 0.6 客户端需要先设置画质。此时的特定 ping 用来协商扩展，旧主机会原样回显。
+                    if self.fromMac, !self.modern, !self.video, body.prefix(3) == [80,68,55], body[3] <= 1 {
+                        self.modern = true
+                        self.waitingForSource = body[3] == 1
+                        self.exchange.output = { [weak self] packet in self?.send(packet) }
+                        self.updateAccess()
+                    } else { self.send(Data([14] + body)) }
                 case 10:
                     if self.features && body[0] <= (self.supportsSaver ? 3 : 2) {
                         self.saver = body[0] == 3
@@ -561,6 +622,7 @@ private final class PeerSession {
         }
         if waitingForSource { setVideo(true) }
         // 切换期间不接受旧画面的坐标。只有手机解码新来源的第一帧并确认后才解锁输入。
+        desktop.switchApplication(8)
         switching = true
         latest = nil
         lastButton = 0
@@ -642,7 +704,7 @@ private final class PeerSession {
         latest = nil
         desktop.configureVideo(h264: h264, adaptive: automatic, saver: saver) { [weak self, weak c = client] au, w, h, key in
             guard let self, let c, self.client === c, self.video, self.h264, !self.switching,
-                  !self.waitingForSource, !self.sourceLost, self.sentFrames.count < 2,
+                  !self.waitingForSource, !self.sourceLost, self.sentFrames.count < self.frameWindow.limit,
                   (1...6 * 1024 * 1024).contains(au.count) else { return false }
             self.latest = nil
             self.sendFrame(au, header: [20] + bytes(w) + bytes(h) + [key ? 1 : 0])
@@ -657,7 +719,7 @@ private final class PeerSession {
             videoLog.notice("Sending \(codec, privacy: .public)")
             reportSession()
         }
-        sentFrames.append(ProcessInfo.processInfo.systemUptime)
+        sentFrames.append((ProcessInfo.processInfo.systemUptime, data.count))
         if frameGate == .waitingForFrame { frameGate = .waitingForAck }
         var packet = Data(header + bytes(data.count >> 16) + bytes(data.count & 65535))
         packet.append(data)
@@ -717,6 +779,7 @@ private final class PeerSession {
             self.frameGate = .open
             self.latest = nil
             if self.sound != nil { self.setSound(false) }
+            if self.modern { self.send(Data([27])) }
             self.notice("画面不可用，请重新选择窗口或屏幕。" + message)
             self.reportSession()
         })
@@ -727,6 +790,12 @@ private final class PeerSession {
     private func disconnect(finalPacket: Data? = nil) {
         let wasPaired = active
         let old = client
+        modern = false
+        adaptiveMac = nil
+        if fromMac {
+            exchange.disconnect()
+            allowSystemSound = false
+        }
         pacer = nil
         desktop.macStream = nil
         client = nil
@@ -788,6 +857,7 @@ final class MacPacer {
     var mbps: Int
     private var pending: [(Data, (() -> Void)?)] = []
     private var offset = 0
+    var remaining: Int { max(0, size - offset) }
     private var size = 0
     private var deadline = 0.0
 

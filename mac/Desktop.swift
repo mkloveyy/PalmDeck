@@ -347,6 +347,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stop() {
+        switchApplication(8)
         generation &+= 1
         if wakeAssertion != 0 {
             _ = IOPMAssertionRelease(wakeAssertion)
@@ -670,7 +671,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     static func shortcutFlags(key: UInt8, flags: UInt8) -> CGEventFlags? {
         // ANSI 字母、数字、空格及既有功能键。修饰键只作用于本次按下和松开。
         guard flags <= 15, (0...9).contains(key) || (11...23).contains(key) ||
-              (24...51).contains(key) || [53, 76, 115, 116, 117, 119, 121, 123, 124, 125, 126].contains(key)
+              (24...51).contains(key) || (82...92).contains(key) || (96...101).contains(key) ||
+              [53,65,67,69,71,75,76,78,81,103,109,111,118,120,122,115,116,117,119,121,123,124,125,126].contains(key)
         else { return nil }
         var result = CGEventFlags()
         if flags & 1 != 0 { result.insert(.maskCommand) }
@@ -680,7 +682,46 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         return result
     }
 
+    private(set) var switchingApps = false
+    private var switchTimeout: DispatchWorkItem?
+
+    // 只允许 ⌘Tab、反向切换、确认和取消，不提供任意修饰键按住指令。
+    func switchApplication(_ action: UInt8) {
+        if action == 0 || action == 8 {
+            guard switchingApps else { return }
+            switchTimeout?.cancel()
+            switchTimeout = nil
+            if action == 8 { sendKey(53, text: [], flags: .maskCommand) }
+            command(false)
+            switchingApps = false
+            return
+        }
+        guard action == 1 || action == 9, held == 0, canType else { return }
+        if case .window = source { return }
+        if !switchingApps {
+            switchingApps = true
+            command(true)
+        }
+        sendKey(48, text: [], flags: action == 9 ? [.maskCommand,.maskShift] : .maskCommand)
+        switchTimeout?.cancel()
+        let release = DispatchWorkItem { [weak self] in self?.switchApplication(8) }
+        switchTimeout = release
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: release)
+    }
+
+    private func command(_ down: Bool) {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: down)
+        event?.type = .flagsChanged
+        event?.flags = down ? .maskCommand : []
+        event?.post(tap: .cghidEventTap)
+    }
+
     func shortcut(key: UInt8, flags: UInt8) {
+        if key == 48 && (flags == 1 || flags == 9) && macStream != nil {
+            switchApplication(flags)
+            switchApplication(0)
+            return
+        }
         guard let modifiers = Self.shortcutFlags(key: key, flags: flags), canType else { return }
         sendKey(CGKeyCode(key), text: [], flags: modifiers)
     }

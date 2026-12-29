@@ -41,12 +41,14 @@ final class Desktop {
     private var frame: ((Data) -> Void)?
     private var avc: ((Data, Int, Int, Bool) -> Bool)?
     private var pending = false
+    private var waitingForSource = false
     private var pressed: EditorHit?
     private let key = Data([0,0,0,1,0x65])
     private let delta = Data([0,0,0,1,0x41])
     private let picture = try! Data(contentsOf: URL(fileURLWithPath: "picture.jpg"))
     func start(waitForSource: Bool, onFrame: @escaping (Data) -> Void, onError: @escaping (String) -> Void) {
         frame = onFrame
+        waitingForSource = waitForSource
         if waitForSource { events.append("prepare"); return }
         events.append("start")
         if macStream != nil && Self.testAVC != nil { return }
@@ -59,7 +61,7 @@ final class Desktop {
             if !h264 { frame?(picture + Data(count: max(0,250000 - picture.count))) }
             else if let packet = Self.testAVC, avc == nil {
                 avc = onH264
-                precondition(onH264(packet,640,360,true))
+                if !waitingForSource { precondition(onH264(packet,640,360,true)) }
             }
             return
         }
@@ -94,12 +96,19 @@ final class Desktop {
         if valid { events.append("source \(kind)") }
         completion(valid)
         if valid {
-            if let avc {
+            if macStream != nil, let packet = Self.testAVC, let avc {
+                precondition(avc(packet,640,360,true))
+            } else if let avc {
                 guard avc(key,1920,1080,true) else { finish("新来源首帧未送达") }
             } else { frame?(picture) }
         }
     }
     func resetSource() {}
+    var switchingApps = false
+    func switchApplication(_ action: UInt8) {
+        if action & 1 != 0 || switchingApps { events.append("switch " + String(action)) }
+        switchingApps = action & 1 != 0
+    }
     func shortcut(key: UInt8, flags: UInt8) { events.append("shortcut \(key) \(flags)") }
     func focusPoint() -> CGPoint? { CGPoint(x: 0.27, y: 0.76) }
     func cursor() -> (Double, Double) { (0.33, 0.67) }

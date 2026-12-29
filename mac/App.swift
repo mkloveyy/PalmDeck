@@ -19,6 +19,9 @@ final class Host: ObservableObject {
             viewerTrusted = server.macTrusted
         }
     }
+    @Published var macAccess: UInt8 = 0 {
+        didSet { if server.macAccess != macAccess { server.macAccess = macAccess } }
+    }
     @Published var viewerTrusted = false
     func forgetViewer() {
         server.forgetMac()
@@ -166,6 +169,7 @@ final class Host: ObservableObject {
         active = server.running
         trusted = server.trusted
         viewerTrusted = server.macTrusted
+        if macAccess != server.macAccess { macAccess = server.macAccess }
         let available = active && (trusted || viewerTrusted)
         if available != wasAvailable { keepAwake = available }
         if preferenceDevice != server.preferenceDevice || !active { loadPreferences() }
@@ -289,6 +293,7 @@ struct HostView: View {
     @ObservedObject var host: Host
     @ObservedObject var updates: MacUpdates
     @State private var inspecting = false
+    @State private var macOptions = false
     @State private var viewerMode = false
     @StateObject private var viewer = ViewerController()
     @State private var showingUpdates = false
@@ -340,6 +345,13 @@ struct HostView: View {
             }
         }
         .padding(20).frame(width: 500).background(ink).preferredColorScheme(.dark)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard host.active, host.server.macConnected, !viewerMode, urls.count == 1,
+                  host.server.macExchange.permissions & 2 != 0, !host.server.macExchange.busy else { return false }
+            host.server.macExchange.sendFile(urls[0])
+            macOptions = true
+            return true
+        }
         .onAppear { host.observeLifecycle(); host.refresh() }
     }
 
@@ -362,8 +374,12 @@ struct HostView: View {
                 address("手机 · 可选", $host.phoneIP)
             }
             HStack(alignment: .bottom) {
-                address("允许连接的另一台 Mac · Tailscale IPv4（可选）", $host.viewerIP)
+                address("另一台 Mac · 可选", $host.viewerIP)
                 if host.viewerTrusted {
+                    if host.active && !host.inputOnly {
+                        Button("Mac 权限与文件") { macOptions.toggle() }.padding(.bottom, 6)
+                            .popover(isPresented: $macOptions) { MacOptions(host: host) }
+                    }
                     Button("撤销 Mac 授权") { host.forgetViewer() }.padding(.bottom, 6)
                 }
             }

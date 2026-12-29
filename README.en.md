@@ -16,7 +16,18 @@ Use the same universal 0.6.0 ZIP on both Macs running macOS 14 or later. Unzip i
 2. On the viewer, choose **连接另一台 Mac**. Check the local and host Tailscale addresses. Enter the host’s current eight-digit code. Select **记住此 Mac** only on a trusted device and click **连接主机**. A remembered viewer can reconnect with an empty code field. The viewer needs neither screen capture nor Accessibility permission.
 3. Start with the 7 Mbps office preset. For congested links, switch to 4 Mbps in the session bar to keep the same 2560 px long-edge limit at a lower frame rate. Adjust the limit between 1 and 10 Mbps. The bar shows codec, fps, receive rate, round-trip time and bytes received.
 
-The viewer shows the main display. Window selection, audio and clipboard transfers remain phone features. The two clients share the pointer and keyboard focus. While one drags, the other’s input is paused. The limit applies to the Mac session only. Phone traffic, network overhead and retransmissions are separate.
+The 0.6.0 viewer shows the main display. Window selection, audio and clipboard transfers remain phone features. The two clients share the pointer and keyboard focus. While one drags, the other’s input is paused. The limit applies to the Mac session only. Phone traffic, network overhead and retransmissions are separate.
+
+### Mac 0.7.0 local preview
+
+Use the preview on both Macs for the new controls. Keep the app data, Keychain entries and Tailscale addresses. Leave the code blank for a remembered Mac. Android 0.5.8 stays compatible. Mixed Mac versions retain basic 0.6.0 controls.
+
+- Pick a display or window, compose text locally or send keys to the host input method. Use the shortcut menu for system key combinations.
+- Switch between automatic and fixed limits in the session bar. Automatic starts at 10 Mbps and 45 fps. Sustained updates with timely acknowledgments can raise the limits to 12 Mbps and 60 fps. Manual settings cover 1–12 Mbps and up to 60 fps. Actual rates appear on the left.
+- With the desktop focused, hold Option and press Tab to cycle remote apps. Add Shift to go back, release to confirm or press Esc to cancel. Optional Command-Tab routing in the shortcut menu requires viewer Accessibility access and only runs while the desktop has focus. In single-window mode use the source list instead.
+- Paired sessions retry up to eight times. If the original window is missing, select another source.
+- On the host, open **Mac 权限与文件** after starting sharing. Grant clipboard, files and system audio separately. These permissions default to off, require key-based reconnection and reset when sharing stops. The speaker button plays system-wide sound, including other apps and notifications even in window mode.
+- Use **传输** to send or fetch text or images up to 8 MiB, replacing the receiving clipboard. ⌘C and ⌘V stay within the remote desktop. Drop one regular file up to 512 MiB on the sending PalmDeck window or use the file picker. The recipient has 60 seconds to choose a new destination. Interrupted transfers must be restarted.
 
 ## Android features
 

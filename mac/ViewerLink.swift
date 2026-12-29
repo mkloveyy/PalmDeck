@@ -22,6 +22,13 @@ private enum ViewerKey {
     }
 }
 
+struct ViewerSource: Hashable {
+    let kind: UInt8
+    let id: UInt32
+    let title: String
+    static let main = ViewerSource(kind: 0, id: 0, title: "主显示器")
+}
+
 final class ViewerLink: ObservableObject {
     @Published private(set) var message = ""
     @Published private(set) var busy = false
@@ -29,7 +36,41 @@ final class ViewerLink: ObservableObject {
     @Published private(set) var stats = "等待首帧"
     @Published private(set) var paired = false
     @Published private(set) var applied: MacStream?
-    @Published var quality = MacStream.office
+    @Published var routeCommandTab = false
+    @Published private(set) var supportsAppSwitch = false
+    var canSwitchApps: Bool { ready && source.kind != 2 && supportsAppSwitch && pendingSource == nil }
+    @Published var remoteInput = false
+    @Published private(set) var modern = false
+    @Published private(set) var automatic = true
+    @Published private(set) var sound = false
+    @Published private(set) var permissions: UInt8 = 0
+    @Published private(set) var sources = [ViewerSource]()
+    @Published private(set) var source = ViewerSource.main
+    @Published private(set) var ready = false
+    @Published private(set) var retrying = false
+    let exchange = MacExchange(host: false)
+    private var player: ViewerSound?
+    private var requestedSound = false
+    private var pendingSource: ViewerSource?
+    private var confirmFrame = false
+    private var restoreSource = false
+    private var address: (host: String, local: String, port: UInt16)?
+    private var retry: DispatchWorkItem?
+    private var attempts = 0
+    @Published private(set) var quality = MacStream.office
+    private var fixed: MacStream?
+    var expandedRates: Bool { !live || supportsAppSwitch }
+    func tabUnavailable() {
+        routeCommandTab = false
+        let hint = "⌘Tab 未启用，请检查控制端辅助功能权限，或用 ⌥Tab 切换远程应用。"
+        message = hint
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            if self?.message == hint { self?.message = "" }
+        }
+    }
+    func changeMode(automatic: Bool) {
+        if automatic != self.automatic { setQuality(automatic ? nil : (fixed ?? applied ?? quality)) }
+    }
     private(set) var lastImage: CGImage?
     var frame: ((CGImage) -> Void)?
     private var connection: NWConnection?
@@ -53,8 +94,10 @@ final class ViewerLink: ObservableObject {
     func connect(host: String, local: String, code: String, remember: Bool, port: UInt16 = 48271) {
         guard connection == nil, let remote = IPv4Address(host), let address = IPv4Address(local),
               let service = NWEndpoint.Port(rawValue: port) else { return }
+        self.address = (host, local, port)
         let saved = code.isEmpty ? keyForHost(host, false) : nil
         guard saved != nil || (code.utf8.count == 8 && code.utf8.allSatisfy({ (48...57).contains($0) })) else {
+            if retrying { close("请重新验证配对。"); return }
             message = "首次连接请填写主机上的 8 位配对码。"; return
         }
         let tcp = NWProtocolTCP.Options()
@@ -81,13 +124,13 @@ final class ViewerLink: ObservableObject {
             case .ready:
                 self.send(Array((saved == nil ? "PDM1" + code : "PDM200000000").utf8))
                 self.handshake(host, saved, remember)
-            case .failed, .cancelled: self.close("连接中断，请检查主机和 Tailscale。")
+            case .failed, .cancelled: self.lost("连接中断，请检查主机和 Tailscale。")
             default: break
             }
         }
         c.start(queue: .main)
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak c] in
-            if let self, let c, self.connection === c, !self.live { self.close("连接超时，请确认主机已允许这台 Mac。") }
+            if let self, let c, self.connection === c, self.applied == nil { self.lost("连接超时，请确认主机已允许这台 Mac。") }
         }
     }
 
@@ -123,7 +166,8 @@ final class ViewerLink: ObservableObject {
                     send([9,0,UInt8(der.count)] + der)
                 } else { message = "无法保存钥匙串，本次为临时连接。" }
             }
-            send(quality.packet)
+            restoreSource = source.kind != 0
+            send([15,80,68,55,restoreSource ? 1 : 0])
             lastTick = now
             let ticker = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
             timer = ticker
@@ -134,7 +178,7 @@ final class ViewerLink: ObservableObject {
 
     private func tick() {
         let t = now
-        if t - lastRx > 16 { close("主机响应超时。"); return }
+        if t - lastRx > 16 { lost("主机响应超时。"); return }
         let elapsed = max(0.01, t - lastTick)
         stats = String(format: "%@   ·   %.1f Mbps   ·   %.0f fps   ·   RTT %@ ms   ·   %.1f MB",
                        codec, Double(received - previous) * 8e-6 / elapsed, Double(frames) / elapsed,
@@ -147,18 +191,114 @@ final class ViewerLink: ObservableObject {
         send([15] + withUnsafeBytes(of: &value) { Array($0) })
     }
 
-    func close(_ reason: String = "已断开，主机上的应用继续运行。") {
+    private func resetTransport() {
         timer?.invalidate()
         timer = nil
+        retry?.cancel()
+        retry = nil
         connection?.cancel()
         connection = nil
+        exchange.disconnect()
+        requestedSound = false
+        player = nil
+        sound = false
+        permissions = 0
+        modern = false
+        supportsAppSwitch = false
+        ready = false
+        applied = nil
+        lastImage = nil
+        sources = []
+        pendingSource = nil
+        confirmFrame = false
+    }
+
+    private func lost(_ reason: String) {
+        guard live, paired, let address, attempts < 8 else { close(reason); return }
+        resetTransport()
+        retrying = true
+        let delay = min(15, 1 << attempts)
+        attempts += 1
+        message = "连接中断，\(delay) 秒后重试（\(attempts)/8）"
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, self.retrying, self.connection == nil else { return }
+            self.connect(host: address.host, local: address.local, code: "", remember: false, port: address.port)
+        }
+        retry = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay), execute: task)
+    }
+
+    func close(_ reason: String = "已断开，主机上的应用继续运行。") {
+        resetTransport()
+        retrying = false
+        attempts = 0
+        address = nil
+        fixed = nil
+        routeCommandTab = false
+        source = .main
         busy = false
         live = false
         paired = false
-        applied = nil
-        lastImage = nil
         frame = nil
         message = reason
+    }
+
+    func setQuality(_ config: MacStream?) {
+        automatic = config == nil
+        if let config {
+            quality = expandedRates ? config : config.legacy
+            fixed = quality
+        }
+        if applied != nil { send(automatic && modern ? [22,1] : quality.packet) }
+    }
+
+    func input(_ bytes: [UInt8]) {
+        guard ready, pendingSource == nil else { return }
+        send(bytes)
+    }
+
+    func toggleSound() {
+        guard ready, permissions & 4 != 0 else { return }
+        requestedSound.toggle()
+        if !requestedSound { player = nil; sound = false }
+        send([14,requestedSound ? 1 : 0])
+    }
+
+    func listSources() {
+        guard modern, applied != nil else { return }
+        sources = []
+        send([11])
+    }
+
+    func select(_ choice: ViewerSource) {
+        guard modern, pendingSource == nil, !confirmFrame, sources.contains(choice) else { return }
+        if canSwitchApps { input([13,55,8]) }
+        pendingSource = choice
+        message = "正在切换画面…"
+        var id = choice.id.bigEndian
+        send([12,choice.kind] + withUnsafeBytes(of: &id) { Array($0) })
+    }
+
+    private func readSources(_ left: Int, _ items: [ViewerSource] = []) {
+        guard left > 0 else {
+            sources = items
+            if restoreSource {
+                restoreSource = false
+                if items.contains(source) { select(source) }
+                else { message = "上次的画面已不可用，请重新选择。" }
+            }
+            next()
+            return
+        }
+        read(7) { [self] header in
+            let n = header.suffix(2).reduce(0) { $0 * 256 + Int($1) }
+            let id = header.dropFirst().prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            guard (1...512).contains(n), let kind = header.first, kind <= 2 else { close("无效的画面来源"); return }
+            read(n) { [self] text in
+                let item = ViewerSource(kind: kind, id: id, title: String(decoding: text, as: UTF8.self))
+                readSources(left - 1, items + [item])
+            }
+        }
     }
 
     func send(_ bytes: [UInt8]) {
@@ -168,7 +308,7 @@ final class ViewerLink: ObservableObject {
         c.send(content: Data(bytes), completion: .contentProcessed { [weak self, weak c] error in
             guard let self, let c, self.connection === c else { return }
             self.pending -= 1
-            if error != nil { self.close("发送失败，请重新连接。") }
+            if error != nil { self.lost("发送失败，请重新连接。") }
         })
     }
 
@@ -177,7 +317,7 @@ final class ViewerLink: ObservableObject {
         c.receive(minimumIncompleteLength: n, maximumLength: n) { [weak self, weak c] bytes,_,_,err in
             guard let self, let c, self.connection === c else { return }
             guard err == nil, let bytes, bytes.count == n else {
-                self.close(self.live ? "主机已断开连接。" : "未能连接，请检查地址、版本和主机是否已有会话。"); return
+                self.lost(self.live ? "主机已断开连接。" : "未能连接，请检查地址、版本和主机是否已有会话。"); return
             }
             self.lastRx = self.now
             self.received += n
@@ -203,7 +343,11 @@ final class ViewerLink: ObservableObject {
                 read(2) { [self] size in
                     let n = size.reduce(0) { $0*256 + Int($1) }
                     guard (1...1024).contains(n) else { close("主机已停止。"); return }
-                    read(n) { [self] text in close(String(decoding: text, as: UTF8.self)) }
+                    read(n) { [self] text in
+                        let value = String(decoding: text, as: UTF8.self)
+                        if byte.first == 16 && modern { message = value; next() }
+                        else { close(value) }
+                    }
                 }
             case 7:
                 read(1) { [self] data in
@@ -211,8 +355,75 @@ final class ViewerLink: ObservableObject {
                     if !paired { message = "未保存配对，下次需要重新输入。" }
                     next()
                 }
+            case 10:
+                read(2) { [self] data in
+                    let n = data.reduce(0) { $0*256 + Int($1) }
+                    guard modern, (1...128).contains(n) else { close("无效的画面列表"); return }
+                    readSources(n)
+                }
+            case 11:
+                read(5) { [self] data in
+                    guard let choice = pendingSource else { close("画面切换异常"); return }
+                    pendingSource = nil
+                    if data.first == 1 {
+                        source = choice
+                        ready = false
+                        lastImage = nil
+                        decoder = MacDecoder()
+                        confirmFrame = true
+                        message = "等待新画面…"
+                    } else { message = "无法切换，请重新选择。" }
+                    next()
+                }
+            case 12,26:
+                read(2) { [self] data in
+                    let n = data.reduce(0) { $0*256 + Int($1) }
+                    let audio = byte.first == 12
+                    guard modern, audio ? (4...16384).contains(n) && n%4 == 0 : (5...32773).contains(n)
+                    else { close("数据长度异常"); return }
+                    read(n) { [self] payload in
+                        if audio { player?.play(payload) }
+                        else { exchange.receive(payload) }
+                        next()
+                    }
+                }
+            case 13:
+                read(1) { [self] data in
+                    sound = data.first == 1 && requestedSound && permissions & 4 != 0
+                    if sound {
+                        do { player = try ViewerSound() }
+                        catch { toggleSound(); message = "无法打开本机音频输出" }
+                    } else { player = nil; requestedSound = false }
+                    next()
+                }
+            case 25:
+                read(1) { [self] data in
+                    supportsAppSwitch = (data.first ?? 0) & 0x80 != 0
+                    permissions = (data.first ?? 0) & 7
+                    exchange.permissions = permissions
+                    if !modern {
+                        modern = true
+                        exchange.output = { [weak self] in self?.send(Array($0)) }
+                        if !supportsAppSwitch { quality = quality.legacy }
+                        send(automatic ? [22,1] : quality.packet)
+                    }
+                    next()
+                }
+            case 27:
+                ready = false
+                lastImage = nil
+                confirmFrame = false
+                next()
             case 14:
                 read(4) { [self] data in
+                    if applied == nil, data.prefix(3) == Data([80,68,55]) {
+                        guard !restoreSource else { close("旧主机无法安全恢复选定画面。"); return }
+                        automatic = false
+                        quality = quality.legacy
+                        send(quality.packet)
+                        next()
+                        return
+                    }
                     let stamp = data.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
                     latency = String(UInt32(truncatingIfNeeded: Int64(now * 1000)) &- stamp)
                     next()
@@ -224,11 +435,17 @@ final class ViewerLink: ObservableObject {
                     guard let cfg = MacStream(Int(b[0]),Int(b[1]),Int(b[2])*256+Int(b[3])) else {
                         close("主机返回的画质无效。"); return
                     }
+                    let first = applied == nil
                     applied = cfg
-                    live = true
+                    if first {
+                        retrying = false
+                        attempts = 0
+                        live = true
+                        if restoreSource { listSources() }
+                    }
                     next()
                 }
-            default: close("协议不兼容，请确认两端均已升级到 0.6.0。")
+            default: close("协议不兼容，请确认两端均已升级到 0.7.0。")
             }
         }
     }
@@ -243,6 +460,12 @@ final class ViewerLink: ObservableObject {
                 if let image {
                     self.codec = "\(label)  \(image.width)×\(image.height)"
                     self.frames += 1
+                    if self.confirmFrame {
+                        self.send([17])
+                        self.confirmFrame = false
+                        self.message = ""
+                    }
+                    if !self.ready { self.ready = true }
                     self.lastImage = image
                     self.frame?(image)
                 } else if avc {
