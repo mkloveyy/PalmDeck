@@ -21,7 +21,7 @@ struct CanvasView: NSViewRepresentable {
 
 final class RemoteCanvas: NSView, NSTextInputClient {
     var output: (([UInt8]) -> Void)?
-    var remoteInput = false { didSet { if oldValue != remoteInput { releaseInput(); startRouting() } } }
+    var remoteInput = true { didSet { if oldValue != remoteInput { releaseInput(); startRouting() } } }
     // 全键盘模式要求显式点击画面。普通文字仍走所选输入法。
     var switchEnabled = false
     private(set) var mode = ViewerLink.KeyboardMode.local

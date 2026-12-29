@@ -117,6 +117,13 @@ struct ViewerSetup: View {
             }.textFieldStyle(.roundedBorder).controlSize(.large).disabled(link.busy)
             Toggle("记住此 Mac，允许免码重连", isOn: $remember).disabled(link.busy)
                 .help("首次配对时勾选。密钥存在本机钥匙串，可在主机单独撤销。")
+            if code.isEmpty && !link.busy {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("本次暂停剪贴板同步", isOn: $link.pauseClipboard)
+                    Text("主机授权后，免码连接默认双向同步新复制的文字和图片，包括后台复制的密码。可在「传输」中长期关闭。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Divider()
             StreamChooser(link: link)
             if !link.message.isEmpty { Text(link.message).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
@@ -209,7 +216,7 @@ private struct ExchangeTools: View {
             Toggle("自动双向同步剪贴板", isOn: Binding(get: { link.syncClipboard }, set: link.chooseClipboard))
                 .disabled(!link.syncClipboard && exchange.permissions & 8 == 0)
             if exchange.permissions & 8 == 0 {
-                Text("同步未启用。两端需 0.7.3 以上，主机允许自动同步后免码连接。")
+                Text("当前未同步。需要免码连接，且主机 0.7.3 或更高版本允许自动同步。")
                     .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             Text("记住此选择。连接期间会互相覆盖新复制的文字和图片，切到其他应用时也会同步。私密标记和文件会跳过，普通文字里的密码可能同步。")
