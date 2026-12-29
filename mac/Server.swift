@@ -4,10 +4,40 @@ import Network
 import CryptoKit
 import Security
 import OSLog
+import ImageIO
 
 private func bytes(_ n: Int) -> [UInt8] {
     let v = UInt16(clamping: n)
     return [UInt8(v >> 8), UInt8(v & 255)]
+}
+
+// 各会话在主队列独立计数。只保留数字，不保存画面或输入内容。
+struct StreamMeter {
+    var start = ProcessInfo.processInfo.systemUptime
+    var encoded = 0, sent = 0, confirmed = 0, bytes = 0
+    var encodingTime = 0.0, confirmationTime = 0.0
+    var peakQueue = 0
+    var dimensions = "—"
+
+    struct Sample {
+        let device: String, codec: String, dimensions: String
+        let encodedFPS: Double, sentFPS: Double, confirmedFPS: Double, mbps: Double
+        let encodeMS: Double?, ackMS: Double?
+        let outstanding: Int, limit: Int, queued: Int?, peakQueue: Int
+    }
+
+    mutating func take(device: String, codec: String, outstanding: Int, limit: Int, queued: Int?,
+                       now: Double = ProcessInfo.processInfo.systemUptime) -> Sample {
+        let elapsed = max(0.001, now - start)
+        let sample = Sample(device: device, codec: codec, dimensions: dimensions,
+                            encodedFPS: Double(encoded)/elapsed, sentFPS: Double(sent)/elapsed,
+                            confirmedFPS: Double(confirmed)/elapsed, mbps: Double(bytes)*8e-6/elapsed,
+                            encodeMS: encoded == 0 ? nil : encodingTime*1000/Double(encoded),
+                            ackMS: confirmed == 0 ? nil : confirmationTime*1000/Double(confirmed),
+                            outstanding: outstanding, limit: limit, queued: queued, peakQueue: max(queued ?? 0, peakQueue))
+        self = StreamMeter(start: now, peakQueue: queued ?? 0, dimensions: dimensions)
+        return sample
+    }
 }
 
 final class Server {
@@ -28,6 +58,9 @@ final class Server {
         set { viewer.access = newValue; viewer.saveClipboardAccess() }
     }
     var macConnected: Bool { viewer.active }
+    func takeStreamStats() -> [StreamMeter.Sample] {
+        [viewer, phone].compactMap { $0.takeStreamStats() }
+    }
     var macPeer: String {
         get { viewer.macPeer }
         set { viewer.macPeer = newValue }
@@ -227,6 +260,13 @@ private final class PeerSession {
     private var heartbeat: Timer?
     private var sentFrames: [(time: TimeInterval, bytes: Int)] = []
     private var latest: Data?
+    private var meter = StreamMeter()
+    func takeStreamStats() -> StreamMeter.Sample? {
+        guard active, video, !sourceLost, !waitingForSource else { return nil }
+        return meter.take(device: fromMac ? "Mac" : "手机", codec: sentCodec ?? "等待首帧",
+                          outstanding: sentFrames.count, limit: sentCodec == "H.264" ? frameWindow.limit : 2,
+                          queued: pacer?.remaining)
+    }
     private var video = false
     private var hd: Bool? // nil 表示客户端没有协商画质控制
     private var lastButton = 0
@@ -259,6 +299,11 @@ private final class PeerSession {
     init(defaults: UserDefaults, fromMac: Bool) {
         self.fromMac = fromMac
         self.defaults = defaults
+        desktop.onEncoded = { [weak self] duration in
+            guard let self else { return }
+            self.meter.encoded += 1
+            self.meter.encodingTime += duration
+        }
         if !fromMac, let der = defaults.data(forKey: trustKey) {
             phoneKey = try? P256.Signing.PublicKey(derRepresentation: der)
         }
@@ -394,7 +439,11 @@ private final class PeerSession {
     }
 
     private func send(_ data: Data, done: (() -> Void)? = nil) {
-        if let pacer { pacer.enqueue(data, done); return }
+        if let pacer {
+            pacer.enqueue(data, done)
+            meter.peakQueue = max(meter.peakQueue, pacer.remaining)
+            return
+        }
         client?.send(content: data, completion: .contentProcessed { [weak self, weak c = client] error in
             guard let self, let c, self.client === c else { return }
             if error != nil { self.disconnect() }
@@ -415,8 +464,10 @@ private final class PeerSession {
             if sizes[kind] == 0 {
                 if kind == 7 && !self.sentFrames.isEmpty {
                     let sent = self.sentFrames.removeFirst()
+                    let elapsed = ProcessInfo.processInfo.systemUptime - sent.time
+                    self.meter.confirmed += 1
+                    self.meter.confirmationTime += elapsed
                     if self.features && self.video {
-                        let elapsed = ProcessInfo.processInfo.systemUptime - sent.time
                         if let cfg = self.desktop.macStream {
                             self.frameWindow.observe(fps: cfg.fps, elapsed: elapsed, queued: self.pacer?.remaining ?? 0)
                         }
@@ -725,12 +776,12 @@ private final class PeerSession {
                   !self.waitingForSource, !self.sourceLost, self.sentFrames.count < self.frameWindow.limit,
                   (1...6 * 1024 * 1024).contains(au.count) else { return false }
             self.latest = nil
-            self.sendFrame(au, header: [20] + bytes(w) + bytes(h) + [key ? 1 : 0])
+            self.sendFrame(au, header: [20] + bytes(w) + bytes(h) + [key ? 1 : 0], size: "\(w)×\(h)")
             return true
         }
     }
 
-    private func sendFrame(_ data: Data, header: [UInt8]) {
+    private func sendFrame(_ data: Data, header: [UInt8], size: String? = nil) {
         let codec = header.first == 20 ? "H.264" : "JPEG"
         if sentCodec != codec {
             sentCodec = codec
@@ -741,7 +792,22 @@ private final class PeerSession {
         if frameGate == .waitingForFrame { frameGate = .waitingForAck }
         var packet = Data(header + bytes(data.count >> 16) + bytes(data.count & 65535))
         packet.append(data)
-        send(packet)
+        let dimensions: String
+        if let size {
+            dimensions = size
+        } else if let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+                  let w = info[kCGImagePropertyPixelWidth as String] as? Int,
+                  let h = info[kCGImagePropertyPixelHeight as String] as? Int {
+            dimensions = "\(w)×\(h)"
+        } else { dimensions = "—" }
+        // 等最后一个分片交给网络栈，避免将还在限速队列的帧算成已发送。
+        send(packet) { [weak self, weak c = client, count = data.count] in
+            guard let self, let c, self.client === c, self.video else { return }
+            self.meter.sent += 1
+            self.meter.bytes += count
+            self.meter.dimensions = dimensions
+        }
     }
 
     private func flushFrame() {
@@ -773,6 +839,7 @@ private final class PeerSession {
         guard !switching else { return }
         guard video != enabled else { return }
         video = enabled
+        meter = StreamMeter()
         sentCodec = nil
         if !enabled {
             focusCheck?.cancel()

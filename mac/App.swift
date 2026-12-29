@@ -294,6 +294,7 @@ struct HostView: View {
     @ObservedObject var updates: MacUpdates
     @State private var inspecting = false
     @State private var macOptions = false
+    @State private var showingStats = false
     @State private var viewerMode = false
     @ObservedObject var viewer: ViewerController
     @State private var showingUpdates = false
@@ -383,9 +384,16 @@ struct HostView: View {
                     Button("撤销 Mac 授权") { host.forgetViewer() }.padding(.bottom, 6)
                 }
             }
-            Toggle("仅控制键鼠，不采集屏幕和声音", isOn: $host.inputOnly)
-                .disabled(host.active || host.pendingWake)
-                .onChange(of: host.inputOnly) { host.refresh() }
+            HStack {
+                Toggle("仅控制键鼠，不采集屏幕和声音", isOn: $host.inputOnly)
+                    .disabled(host.active || host.pendingWake)
+                    .onChange(of: host.inputOnly) { host.refresh() }
+                Spacer()
+                if host.connected && !host.inputOnly {
+                    Button("实时统计") { showingStats.toggle() }
+                        .popover(isPresented: $showingStats) { StreamStatsView(server: host.server) }
+                }
+            }
             Group {
                 if host.active {
                     VStack(spacing: 12) {
@@ -462,6 +470,72 @@ struct HostView: View {
             Text("关闭窗口后仍在菜单栏运行。停止共享或退出才能关闭连接。")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
         }
+    }
+}
+
+private struct StreamStatsView: View {
+    let server: Server
+    @State private var samples: [StreamMeter.Sample] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("实时统计", systemImage: "chart.bar.fill").font(.headline)
+                Spacer()
+                Text("每秒刷新").font(.caption).foregroundStyle(.secondary)
+            }
+            if samples.isEmpty { Text("等待画面数据…").foregroundStyle(.secondary) }
+            ForEach(samples, id: \.device) { sample in
+                StreamCard(sample: sample)
+            }
+            Text("确认耗时从画面入队算到对端回复，包含排队、传输和对端处理。静止画面的帧率会降低。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16).frame(width: 370).background(ink).preferredColorScheme(.dark)
+        .onAppear { _ = server.takeStreamStats() }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            samples = server.takeStreamStats()
+        }
+    }
+}
+
+private struct StreamCard: View {
+    let sample: StreamMeter.Sample
+
+    private func metric(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(sample.device, systemImage: sample.device == "Mac" ? "desktopcomputer" : "iphone")
+                    .bold().foregroundStyle(mint)
+                Spacer()
+                Text("\(sample.codec) · \(sample.dimensions)").monospacedDigit()
+            }
+            HStack {
+                metric("编码", String(format: "%.1f fps", sample.encodedFPS))
+                metric("发送", String(format: "%.1f fps", sample.sentFPS))
+                metric("对端确认", String(format: "%.1f fps", sample.confirmedFPS))
+            }
+            HStack {
+                metric("平均编码", sample.encodeMS.map { String(format: "%.1f ms", $0) } ?? "—")
+                metric("平均确认", sample.ackMS.map { String(format: "%.1f ms", $0) } ?? "—")
+                metric("画面码率", String(format: "%.2f Mbps", sample.mbps))
+            }
+            Divider()
+            HStack {
+                metric("待确认帧 / 上限", "\(sample.outstanding) / \(sample.limit)")
+                if let queued = sample.queued {
+                    metric("发送队列", String(format: "%.1f KB", Double(queued)/1000))
+                    metric("本秒峰值", String(format: "%.1f KB", Double(sample.peakQueue)/1000))
+                }
+            }
+        }.padding(13).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

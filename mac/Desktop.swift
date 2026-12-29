@@ -16,6 +16,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var adaptation: VideoAdaptation?
     private var encoderRetry: DispatchWorkItem?
     var macStream: MacStream?
+    var onEncoded: ((TimeInterval) -> Void)?
     private var saver = false
     private var budget = VideoBudget()
     private var resumeEncoding: DispatchWorkItem?
@@ -491,6 +492,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         busy = true
         let h264 = current.profile.h264 && onH264 != nil && encoderRetry == nil
         frames.async {
+            let start = ProcessInfo.processInfo.systemUptime
             if h264 && current.encoder == nil {
                 current.encoder = VideoEncoder(width: config.width, height: config.height, profile: current.profile)
             }
@@ -504,11 +506,13 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             let packet = encoded
             let jpeg = encoded == nil ? self.jpeg(CIImage(cvPixelBuffer: pixels), profile: current.profile) : nil
+            let duration = ProcessInfo.processInfo.systemUptime - start
             DispatchQueue.main.async {
                 self.busy = false
                 defer { self.drain() }
                 guard self.encoding === current else { return }
                 let bytes = packet?.data.count ?? jpeg?.preview.count ?? 0
+                if bytes > 0 { self.onEncoded?(duration) }
                 self.budget.charge(bytes: bytes, profile: current.profile, now: ProcessInfo.processInfo.systemUptime)
                 if let encoded = packet {
                     if self.onH264 != nil { self.unsent = encoded }

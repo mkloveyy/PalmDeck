@@ -58,6 +58,12 @@ enum VideoTest {
         precondition(window.limit == 3)
         window.observe(fps:60,elapsed:0.041,queued:10000)
         precondition(window.limit == 2)
+        for _ in 0..<4 { window.observe(fps:60,elapsed:0.056,queued:0) }
+        precondition(window.limit == 3)
+        window.observe(fps:60,elapsed:0.080,queued:0)
+        precondition(window.limit == 2)
+        for _ in 0..<6 { window.observe(fps:30,elapsed:0.065,queued:0) }
+        precondition(window.limit == 2)
         print("PASS 自动 12 Mbps / 60 fps 起步、短暂抖动、持续拥塞退档、冷却恢复和在途帧数")
         var network = VideoAdaptation()
         func sample(_ seconds: TimeInterval, _ now: Int) -> Bool {

@@ -247,16 +247,17 @@ struct MacAdaptation {
     }
 }
 
-// 仅在两帧不足以覆盖往返时间且发送队列已排空时允许第三帧。手动和自动档共用。
+// 解码确认包括网络往返和控制端处理。60 fps 下略超 50 ms 仍可从第三帧获益。
+// 只在队列清空且确认稳定时扩窗，积压或长延迟立即恢复两帧。
 struct MacFrameWindow {
     private var healthy = 0
     var limit: Int { healthy >= 4 ? 3 : 2 }
     mutating func observe(fps: Int, elapsed: Double, queued: Int) {
         let frames = elapsed * Double(fps)
-        if fps >= 45, frames > 2, frames <= 3, queued == 0 {
-            healthy = min(4, healthy + 1)
-        } else if fps < 45 || queued > 0 || frames > 3 || frames < 1.7 {
+        guard fps >= 45, queued == 0, elapsed <= 0.067, frames >= 1.7 else {
             healthy = 0
+            return
         }
+        if frames > 2 { healthy = min(4, healthy + 1) }
     }
 }
