@@ -1,4 +1,6 @@
 import CoreGraphics
+import CoreImage
+import ImageIO
 import Foundation
 
 // 只使用模拟窗口元数据和纯坐标转换，不枚举真实窗口、不启动录屏或发送键鼠事件。
@@ -52,16 +54,38 @@ enum CaptureSourceTest {
         precondition(!hit([row(5, 100, window.offsetBy(dx: 1, dy: 0))]))
         precondition(hit([row(6, 100, CGRect(x: 30, y: 200, width: 40, height: 120)), target]))
 
-        let capture = Desktop.configuration(size: window.size, pixelScale: 2, hd: true)
+        let capture = Desktop.configuration(size: window.size, pixelScale: 2, profile: VideoProfile(hd: true, h264: false))
         precondition(capture.width == 2400 && capture.height == 1800 && capture.ignoreShadowsSingleWindow)
         precondition(capture.ignoreGlobalClipSingleWindow && !capture.preservesAspectRatio)
-        let config = Desktop.configuration(size: secondary.size, pixelScale: 2, hd: false)
+        let config = Desktop.configuration(size: secondary.size, pixelScale: 2, profile: VideoProfile(hd: false, h264: false))
         precondition(config.width == 1600 && config.height == 900)
+        precondition(capture.minimumFrameInterval.timescale == 15 && config.minimumFrameInterval.timescale == 20)
+        let video = Desktop.configuration(size: CGSize(width: 2689, height: 1341), pixelScale: 2,
+                                          profile: VideoProfile(hd: true, h264: true))
+        precondition(video.width == 2560 && video.height.isMultiple(of: 2) && video.minimumFrameInterval.timescale == 30)
         precondition(Desktop.shortcutFlags(key: 8, flags: 1) == .maskCommand)
         precondition(Desktop.shortcutFlags(key: 123, flags: 14) == [.maskAlternate, .maskControl, .maskShift])
         precondition(Desktop.shortcutFlags(key: 31, flags: 16) == nil)
         precondition(Desktop.shortcutFlags(key: 255, flags: 1) == nil)
         let desktop = Desktop()
+        let image = CIFilter(name: "CIRandomGenerator")!.outputImage!.cropped(
+            to: CGRect(x: 0, y: 0, width: 1600, height: 1000))
+        let saver = VideoProfile(hd: false, h264: false, saver: true)
+        let pair = desktop.jpeg(image, profile: saver)!
+        func width(_ data: Data) -> Int {
+            let source = CGImageSourceCreateWithData(data as CFData, nil)!
+            return CGImageSourceCreateImageAtIndex(source, 0, nil)!.width
+        }
+        precondition(width(pair.preview) == 1152 && width(pair.detail!) == 1600)
+        precondition(pair.preview.count < pair.detail!.count)
+        let hd = VideoProfile(hd: true, h264: false)
+        precondition(desktop.jpeg(image, profile: hd)?.detail == nil)
+        let wide = image.transformed(by: CGAffineTransform(scaleX: 1.2, y: 1.2))
+        let widePair = desktop.jpeg(wide, profile: hd)!
+        precondition(width(widePair.preview) == 1600 && width(widePair.detail!) == 1920)
+        let small = image.cropped(to: CGRect(x: 0, y: 0, width: 160, height: 100))
+        precondition(desktop.jpeg(small, profile: saver)?.detail == nil)
+        print("JPEG 运动预览与静止清晰图通过", pair.preview.count, pair.detail!.count)
         for (kind, id) in [(UInt8(0), UInt32(0)), (0, 1), (1, 0), (2, 5), (3, 1)] {
             var accepted: Bool?
             desktop.chooseSource(kind: kind, id: id) { accepted = $0 }

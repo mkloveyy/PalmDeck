@@ -2,6 +2,9 @@ package dev.palmdeck;
 
 import android.app.Activity;
 import android.app.PictureInPictureParams;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.pm.PackageManager;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
@@ -26,6 +29,8 @@ public final class MainActivity extends Activity {
     private EditText pin, mac, phone;
     private TextView title, edit, feedback, connect, hint, useCode;
     private SharedPreferences prefs;
+    private MacProfiles profiles;
+    private Updates updates;
     private String macIP, phoneIP;
     private CheckBox remember;
     private Switch screenshots;
@@ -33,6 +38,10 @@ public final class MainActivity extends Activity {
     private InputMethodManager ime;
     private Session session;
     private Pad pad;
+    private LinearLayout still;
+    private TextureView stillVideo;
+    private TextView stillStatus, cancelRetry;
+    private final Runnable expireStill = this::clearStill;
     private int left, right;
     private boolean keyboard;
     private boolean pip, resumed, showStats;
@@ -62,6 +71,9 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         ime = getSystemService(InputMethodManager.class);
         prefs = getPreferences(MODE_PRIVATE);
+        showStats = prefs.getBoolean("showStats", true);
+        profiles = new MacProfiles(prefs);
+        updates = new Updates(this, () -> resumed && !pip && session == null && retry == 0);
         applyScreenshots(prefs.getBoolean("allowScreenshots", false));
         root = new FrameLayout(this);
         root.setBackgroundColor(INK);
@@ -71,6 +83,7 @@ public final class MainActivity extends Activity {
             left = cutout == null ? 0 : cutout.getSafeInsetLeft();
             right = cutout == null ? 0 : cutout.getSafeInsetRight();
             int bottom;
+            boolean wasVisible = keyboard;
             if (Build.VERSION.SDK_INT >= 30) {
                 bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
                 keyboard = insets.isVisible(WindowInsets.Type.ime());
@@ -84,6 +97,7 @@ public final class MainActivity extends Activity {
             if (panel instanceof FrameLayout) layoutSheet(panel);
             cover.setVisibility(isPortrait() && keyboard ? View.GONE : View.VISIBLE);
             if (pad != null) {
+                if (wasVisible && !keyboard && session != null) session.editorFocus.hidden();
                 pad.safeEdges(left, right);
                 pad.keyboardVisible(keyboard);
                 main.removeCallbacks(followTyping);
@@ -112,6 +126,7 @@ public final class MainActivity extends Activity {
         // 从 Tailscale 切回来时只补空白字段，不覆盖手动输入。
         if (addresses.getVisibility() == View.VISIBLE && phone.length() == 0)
             phone.setText(vpnAddress());
+        updates.onIdle();
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
@@ -183,6 +198,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onConfigurationChanged(Configuration next) {
         super.onConfigurationChanged(next);
+        clearStill();
         if (pad != null) pad.cancel();
         arrangePairing();
         if (panel instanceof FrameLayout) layoutSheet(panel);
@@ -193,6 +209,7 @@ public final class MainActivity extends Activity {
     @Override public void onPictureInPictureModeChanged(boolean active, Configuration config) {
         super.onPictureInPictureModeChanged(active, config);
         pip = active;
+        if (active) clearStill();
         if (active && pad == null && retry > 0) disconnect("已取消自动重连");
         if (pad != null) pad.inPip(active);
         if (!active) immersive();
@@ -215,6 +232,11 @@ public final class MainActivity extends Activity {
     }
     private void arrangePairing() {
         boolean vertical = isPortrait();
+        boolean compact = !vertical && getResources().getConfiguration().screenHeightDp < 360;
+        int inset = dp(compact ? 4 : 16);
+        form.getChildAt(0).setPadding(dp(26),inset,dp(32),inset);
+        feedback.setMinLines(compact ? 1 : 2);
+        feedback.setPadding(0,dp(compact ? 3 : 9),0,0);
         pairing.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         cover.setLayoutParams(vertical ? new LinearLayout.LayoutParams(MATCH_PARENT,0,.83f)
                 : new LinearLayout.LayoutParams(0,MATCH_PARENT,1.12f));
@@ -236,7 +258,6 @@ public final class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setGravity(Gravity.CENTER_VERTICAL);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(26), dp(16), dp(32), dp(16));
         form.addView(box, MATCH_PARENT, WRAP_CONTENT);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -302,10 +323,19 @@ public final class MainActivity extends Activity {
         useCode = label("改用配对码", 13, MINT, false);
         useCode.setGravity(Gravity.CENTER);
         useCode.setOnClickListener(v -> { if (session == null) showPairing(!byCode); });
-        box.addView(useCode, MATCH_PARENT, dp(42));
+        LinearLayout links = new LinearLayout(this);
+        TextView devices = label("我的 Mac",13,MINT,false);
+        devices.setGravity(Gravity.CENTER);
+        devices.setOnClickListener(v -> chooseMac());
+        TextView check = label("检查更新",13,MINT,false);
+        check.setGravity(Gravity.CENTER);
+        check.setOnClickListener(v -> {
+            if (session == null && retry == 0) { hideKeyboard(); updates.show(); }
+        });
+        for (View option : new View[]{devices, useCode, check})
+            links.addView(option,new LinearLayout.LayoutParams(0,dp(46),1));
+        box.addView(links,MATCH_PARENT,WRAP_CONTENT);
         feedback = label("请保持两台设备的 Tailscale 已开启", 12, MUTED, false);
-        feedback.setPadding(0, dp(9), 0, 0);
-        feedback.setMinLines(2);
         feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         box.addView(feedback);
         return layout;
@@ -372,9 +402,25 @@ public final class MainActivity extends Activity {
         root.requestFocus();
     }
 
+    private void chooseMac() {
+        if (session != null || retry != 0) return;
+        hideKeyboard();
+        profiles.show(this, () -> {
+            forgetView();
+            pin.setText("");
+            remember.setChecked(false);
+            macIP = prefs.getString("macIP","");
+            phoneIP = prefs.getString("phoneIP","");
+            loadAddresses();
+        }, () -> {
+            showAddresses();
+            mac.setText("");
+            mac.requestFocus();
+        });
+    }
+
     private void loadAddresses() {
-        // 旧版仅保存 paired，第一次免码连接成功后才绑定目标地址。
-        trusted = prefs.getBoolean("paired", false) && macIP.equals(prefs.getString("pairedMac", macIP));
+        trusted = profiles.trusted(macIP);
         if (Link.validAddress(macIP) && Link.validAddress(phoneIP) && !macIP.equals(phoneIP)) {
             showPairing(!trusted);
             feedback.setTextColor(MUTED);
@@ -396,7 +442,7 @@ public final class MainActivity extends Activity {
         if (!macIP.equals(target) || !phoneIP.equals(source)) forgetView();
         macIP = target;
         phoneIP = source;
-        prefs.edit().putString("macIP", target).putString("phoneIP", source).apply();
+        profiles.save(target, source);
         loadAddresses();
     }
 
@@ -406,7 +452,7 @@ public final class MainActivity extends Activity {
         edit.setVisibility(View.VISIBLE);
         title.setText(byCode ? "配对 Mac" : "已配对");
         connect.setText("连接 Mac");
-        hint.setText(byCode ? macIP + "  ·  输入 Mac 上的配对码" : macIP + "  ·  可直接免码连接");
+        hint.setText(profiles.label(macIP) + (byCode ? "  ·  输入 Mac 上的配对码" : "  ·  可直接免码连接"));
         pin.setVisibility(byCode ? View.VISIBLE : View.GONE);
         remember.setText(trusted ? "重新记住这台手机" : "记住这台手机，下次免码连接");
         remember.setVisibility(byCode ? View.VISIBLE : View.GONE);
@@ -420,7 +466,7 @@ public final class MainActivity extends Activity {
 
     private void rememberMac() {
         trusted = true;
-        prefs.edit().putBoolean("paired", true).putString("pairedMac", macIP).apply();
+        profiles.remember(macIP);
         remember.setChecked(false);
     }
 
@@ -489,6 +535,7 @@ public final class MainActivity extends Activity {
         edit.setVisibility(View.INVISIBLE);
         useCode.setVisibility(View.GONE);
         session = new Session();
+        session.pairedSession = !byCode;
         session.register = byCode && remember.isChecked();
         session.link.connect(code, !byCode || session.register ? new DeviceKey() : null, deferVideo);
     }
@@ -496,7 +543,27 @@ public final class MainActivity extends Activity {
     private final class Session implements Link.Listener {
         final Link link = new Link(this, macIP, phoneIP);
         boolean register, modern, rejected;
-        boolean extended, inputOnly, wantsAudio, waitingSource, firstFrame, restoring, editorFocused;
+        boolean extended, inputOnly, wantsAudio, waitingSource, firstFrame, restoring;
+        boolean features, pairedSession, supportsSaver;
+        int qualityMode = 2;
+        final EditorFocus editorFocus = new EditorFocus();
+        volatile VideoDecoder decoder = new VideoDecoder();
+        boolean retryVideo, retryScheduled;
+        final int[] retryDelayMs = {0, 5000, 15000, 30000, 60000};
+        int videoFailures;
+        long videoStarted;
+        final Runnable resumeAvc = () -> {
+            retryScheduled = false;
+            if (session != this || pad == null || !retryVideo) return;
+            if (pad.pure() || waitingSource || restoring || firstFrame) return;
+            retryVideo = false;
+            // 首次尝试系统软解，后续用新硬解器，JPEG 保留到首帧真正显示。
+            decoder = new VideoDecoder(videoFailures == 1);
+            attachDecoder();
+            link.codec(true);
+        };
+        String videoFailure;
+        long clipboardUntil;
         long connectedAt;
         int kind;
         long id;
@@ -512,6 +579,26 @@ public final class MainActivity extends Activity {
         }
         @Override public void quality(boolean hd) {
             runOnUiThread(() -> { if (session == this && pad != null) pad.quality(hd); });
+        }
+        @Override public void quality(int mode) {
+            runOnUiThread(() -> {
+                if (session != this || pad == null) return;
+                qualityMode = mode;
+                pad.quality(mode);
+                if (supportsSaver) prefs.edit().putBoolean("saveData",mode == 3).apply();
+            });
+        }
+        @Override public void saverAvailable() {
+            runOnUiThread(() -> {
+                if (session != this || pad == null) return;
+                supportsSaver = true;
+                if (pad.displayingAvc()) link.videoRendered();
+                if (prefs.getBoolean("saveData",false)) link.quality(3);
+            });
+        }
+        @Override public void features() {
+            link.codec(VideoDecoder.supported());
+            runOnUiThread(() -> { if (session == this) features = true; });
         }
         @Override public void window(float left, float top, float width, float height) {
             runOnUiThread(() -> {
@@ -541,7 +628,11 @@ public final class MainActivity extends Activity {
                 pairing.setVisibility(View.GONE);
                 pad = new Pad(MainActivity.this, link, x, y);
                 pad.safeEdges(left, right);
-                root.addView(pad);
+                // 重连首帧到达前，让新触控板和解码层都在旧画面下方。
+                root.addView(pad,0);
+                if (deferVideo) clearStill();
+                if (still != null) stillStatus.setText("正在恢复画面…");
+                attachDecoder();
                 pad.requestFocus();
                 if (!deferVideo) {
                     pad.restoreView(savedView);
@@ -558,18 +649,51 @@ public final class MainActivity extends Activity {
                 immersive();
             });
         }
+        private void attachDecoder() {
+            videoStarted = 0;
+            decoder.attach(root, pad, () -> {
+                if (session != this) return;
+                if (videoStarted == 0) videoStarted = SystemClock.elapsedRealtime();
+                link.videoRendered();
+                confirmFrame();
+            }, () -> {
+                if (session != this) return;
+                videoFailure = decoder.failure;
+                if (videoStarted != 0 && SystemClock.elapsedRealtime() - videoStarted >= 30000) videoFailures = 0;
+                videoFailures = Math.min(retryDelayMs.length, videoFailures + 1);
+                retryVideo = true;
+                link.codec(false);
+                if (videoFailures == 2) tip("暂用 JPEG，稍后自动重试 H.264");
+            });
+        }
+
         @Override public void frame(byte[] jpeg) {
             Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg,0,jpeg.length);
             if (bitmap == null) return;
             runOnUiThread(() -> {
                 if (session != this || pad == null || ((waitingSource || restoring) && !firstFrame)) return;
                 pad.frame(bitmap);
-                if (firstFrame) {
-                    firstFrame = false;
-                    link.confirmSource();
-                    finishSwitch();
+                confirmFrame();
+                // 等 JPEG 分隔两条预测帧链，避免重试时将旧流在途 P 帧交给新解码器。
+                if (retryVideo && !pad.pure() && !retryScheduled) {
+                    retryScheduled = true;
+                    if (videoFailures == 1) resumeAvc.run();
+                    else main.postDelayed(resumeAvc, retryDelayMs[videoFailures - 1]);
                 }
             });
+        }
+        @Override public void avc(byte[] au, int width, int height, boolean key, Runnable ack) {
+            // 切源确认前保留旧流的预测帧链，若选择失败可继续观看；重连时只接收已确认的新来源。
+            decoder.post(au, width, height, key, () -> session == this && pad != null && !pad.pure()
+                    && (!restoring || firstFrame),ack);
+        }
+        private void confirmFrame() {
+            if (session != this || pad == null) return;
+            clearStill();
+            if (!firstFrame) return;
+            firstFrame = false;
+            link.confirmSource();
+            finishSwitch();
         }
         private void finishSwitch() {
             if (restoring) pad.restoreView(savedView);
@@ -578,18 +702,21 @@ public final class MainActivity extends Activity {
             dismissPanel();
         }
         @Override public void focus(boolean editable) {
+            editor(editable ? 1 : 0);
+        }
+        @Override public void editor(int action) {
+            editor(action, -1);
+        }
+        @Override public void editor(int action, int click) {
             runOnUiThread(() -> {
-                if (session != this || pad == null) return;
-                // 点击发送等按钮后，Mac 可能仍报告同一输入框有焦点。只在进入编辑状态时弹一次。
-                if (!editable) editorFocused = false;
+                if (session != this || pad == null || (click >= 0 && !link.currentClick(click))) return;
+                if (action == 0) editorFocus.reset();
                 if (pad.pure() || !resumed || pip || panel != null) return;
-                if (editable) {
-                    if (!editorFocused && !keyboard) showKeyboard();
-                    editorFocused = true;
-                } else {
+                boolean show = editorFocus.update(action);
+                if (action == 0 || action == 3) {
                     pad.caret(-1, -1);
-                    if (keyboard) hideKeyboard();
-                }
+                    if (keyboard || action == 3) hideKeyboard();
+                } else if (show && !keyboard) showKeyboard();
             });
         }
         @Override public void extended() {
@@ -613,6 +740,7 @@ public final class MainActivity extends Activity {
                     disconnect("Mac 仅允许键鼠，无法恢复上次的画面，请重新连接");
                     return;
                 }
+                if (only) clearStill();
                 inputOnly = only;
                 pad.inputOnly(only);
                 if (only) {
@@ -657,6 +785,7 @@ public final class MainActivity extends Activity {
 
         void choose(int nextKind, long nextID, String nextName) {
             if (waitingSource || firstFrame || session != this) return;
+            clearStill();
             pendingKind = nextKind;
             pendingID = nextID;
             pendingName = nextName;
@@ -678,7 +807,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 firstFrame = true;
-                editorFocused = false;
+                editorFocus.reset();
                 kind = pendingKind;
                 id = pendingID;
                 name = pendingName;
@@ -699,6 +828,21 @@ public final class MainActivity extends Activity {
         }
         @Override public void notice(String message) {
             runOnUiThread(() -> { if (session == this) tip(message); });
+        }
+        @Override public void clipboard(String text) {
+            runOnUiThread(() -> {
+                boolean recent = clipboardUntil > SystemClock.elapsedRealtime();
+                clipboardUntil = 0;
+                if (session != this || !pairedSession || !resumed || pip || !recent || text.isEmpty()) return;
+                ClipData clip = ClipData.newPlainText("PalmDeck",text);
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
+                clip.getDescription().setExtras(extras);
+                try {
+                    getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+                    tip("已复制到手机");
+                } catch (SecurityException e) { tip("手机不允许写入剪贴板"); }
+            });
         }
         @Override public void audio(byte[] pcm) {
             RemoteSound output = sound;
@@ -734,6 +878,10 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 saveView();
+                if (pad != null && !pad.pure()) {
+                    if (pad.displayingAvc()) decoder.reset(true);
+                    else pad.holdFrame(null);
+                }
                 closeSession();
                 retry++;
                 showPairing(false);
@@ -742,6 +890,11 @@ public final class MainActivity extends Activity {
                 connect.setEnabled(true);
                 connect.setText("取消重连");
                 feedback.setText("网络中断，正在重连  ·  " + retry + " / " + MAX_RETRIES);
+                if (still != null) {
+                    pairing.setVisibility(View.GONE);
+                    stillStatus.setText("网络重连中  ·  " + retry + " / " + MAX_RETRIES);
+                    cancelRetry.setVisibility(View.VISIBLE);
+                }
                 main.postDelayed(reconnect, 1000L << (retry - 1));
             });
         }
@@ -800,7 +953,7 @@ public final class MainActivity extends Activity {
         return box;
     }
 
-    private void action(LinearLayout box, String name, String state, Runnable run) {
+    private LinearLayout action(LinearLayout box, String name, String state, Runnable run) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(14),dp(9),dp(14),dp(9));
@@ -819,6 +972,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT);
         lp.topMargin = dp(6);
         box.addView(row,lp);
+        return row;
     }
 
     private void busy(String message, String failure, int timeout) {
@@ -846,6 +1000,31 @@ public final class MainActivity extends Activity {
         detail.setEllipsize(TextUtils.TruncateAt.END);
         detail.setPadding(dp(3),0,dp(3),dp(6));
         box.addView(detail);
+        if (s.videoFailure != null) {
+            String status = pad.displayingAvc() ? s.decoder.codecLabel() + "已恢复" : "上次解码中断";
+            box.addView(label(status + " · " + s.videoFailure,13,MUTED,false));
+        }
+        if (s.supportsSaver && !pad.pure()) {
+            boolean saving = s.qualityMode == 3;
+            Switch toggle = new Switch(this);
+            toggle.setChecked(saving);
+            toggle.setContentDescription("省流模式");
+            toggle.setThumbTintList(android.content.res.ColorStateList.valueOf(saving ? MINT : MUTED));
+            toggle.setTrackTintList(android.content.res.ColorStateList.valueOf(saving ? 0xff247965 : 0xff465457));
+            toggle.setPadding(dp(10),0,0,0);
+            LinearLayout row = action(box,"省流模式",saving ? "已开启" : "已关闭",toggle::toggle);
+            row.addView(toggle);
+            toggle.setOnCheckedChangeListener((button, enabled) -> {
+                s.link.quality(enabled ? 3 : 2);
+                dismissPanel();
+            });
+        }
+        action(box,"实时流量与性能",showStats ? "隐藏" : "显示",() -> {
+            showStats = !showStats;
+            prefs.edit().putBoolean("showStats",showStats).apply();
+            pad.stats(showStats ? s.latestStats : "");
+            dismissPanel();
+        });
         if (s.extended && !pad.pure()) {
             action(box,"窗口与显示器","选择 ›",() -> {
                 if (s.listing) return;
@@ -868,18 +1047,41 @@ public final class MainActivity extends Activity {
                 }
             });
         }
+        if (s.features) action(box,"剪贴板","传输文字 ›",() -> clipboardMenu(s));
         if (!pad.pure()) action(box,"画中画","仅观看",() -> { dismissPanel(); pictureInPicture(); });
-        action(box,"性能统计",showStats ? "隐藏" : "显示",() -> {
-            showStats = !showStats;
-            pad.stats(showStats ? s.latestStats : "");
-            dismissPanel();
-        });
         action(box,"断开连接",trusted ? "保留配对" : "结束本次",() -> disconnect("已断开连接"));
     }
 
+    private void clipboardMenu(Session s) {
+        if (session != s) return;
+        if (!s.pairedSession) { tip("请记住这台手机，再免码连接后使用剪贴板"); return; }
+        LinearLayout box = sheet("剪贴板",false);
+        box.addView(label("需在 Mac 上允许传输。仅复制普通文字，最多 32 KB，替换目标剪贴板。",13,MUTED,false));
+        action(box,"从 Mac 复制到手机","接收",() -> {
+            dismissPanel();
+            s.clipboardUntil = SystemClock.elapsedRealtime() + 10000;
+            s.link.requestClipboard();
+        });
+        action(box,"从手机复制到 Mac","发送",() -> {
+            dismissPanel();
+            ClipData clip;
+            try { clip = getSystemService(ClipboardManager.class).getPrimaryClip(); }
+            catch (SecurityException e) { tip("手机不允许读取剪贴板"); return; }
+            if (clip != null && clip.getDescription().getExtras() != null &&
+                    clip.getDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE,false)) {
+                tip("已跳过标为敏感的剪贴板内容");
+                return;
+            }
+            CharSequence text = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
+            if (TextUtils.isEmpty(text) || !s.link.sendClipboard(text.toString()))
+                tip("手机剪贴板没有可传输的普通文字，最多 32 KB");
+        });
+    }
+
+    void editorTap() { if (session != null) session.editorFocus.tap(); }
     void toggleKeyboard() { if (keyboard) dismissTyping(); else showKeyboard(); }
     void dismissTyping() {
-        if (session != null) session.editorFocused = true;
+        if (session != null) session.editorFocus.dismiss();
         hideKeyboard();
     }
     private void showKeyboard() {
@@ -889,6 +1091,63 @@ public final class MainActivity extends Activity {
         ime.showSoftInput(pad, InputMethodManager.SHOW_IMPLICIT);
     }
     void hideKeyboard() { ime.hideSoftInputFromWindow(root.getWindowToken(), 0); }
+
+    // 仅复用前台已显示的 JPEG 或已停止解码的纹理，不截屏、不复制视频帧。
+    boolean holdFrame(Pad owner, TextureView video, Bitmap jpeg, RectF screen, float top, float bottom) {
+        if (owner != pad || !resumed || pip || panel != null || still != null || session == null ||
+                session.waitingSource || session.restoring || session.firstFrame) return false;
+        RectF area = new RectF(screen);
+        if (area.isEmpty()) return false;
+        stillVideo = video;
+        if (video != null) video.bringToFront();
+        still = new LinearLayout(this) {
+            final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+            @Override protected void onDraw(Canvas c) {
+                c.save();
+                if (video != null) c.clipOutRect(area.left,Math.max(top,area.top),area.right,Math.min(bottom,area.bottom));
+                c.drawColor(INK);
+                c.restore();
+                if (jpeg != null) {
+                    c.save();
+                    c.clipRect(0,top,getWidth(),bottom);
+                    c.drawBitmap(jpeg,null,area,paint);
+                    c.restore();
+                }
+            }
+        };
+        still.setWillNotDraw(false);
+        still.setClickable(true);
+        still.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        still.setPadding(0,0,0,dp(24));
+        stillStatus = label("正在恢复画面…",14,MINT,true);
+        cancelRetry = label("取消重连",14,WHITE,true);
+        cancelRetry.setOnClickListener(v -> disconnect("已取消自动重连"));
+        cancelRetry.setVisibility(View.GONE);
+        for (TextView item : new TextView[]{stillStatus,cancelRetry}) {
+            item.setBackground(rounded(0xf2091519,0xff395256));
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(14),0,dp(14),0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP_CONTENT,dp(48));
+            if (item == cancelRetry) lp.leftMargin = dp(8);
+            still.addView(item,lp);
+        }
+        root.addView(still);
+        main.postDelayed(expireStill,5000);
+        return true;
+    }
+
+    boolean holdingFrame() { return still != null; }
+
+    private void clearStill() {
+        if (still == null) return;
+        main.removeCallbacks(expireStill);
+        root.removeView(still);
+        if (stillVideo != null) root.removeView(stillVideo);
+        still = null;
+        stillVideo = null;
+        stillStatus = cancelRetry = null;
+        if (pad == null) pairing.setVisibility(View.VISIBLE);
+    }
 
     private void saveView() {
         // 重试握手或恢复尚未完成时，不用空白触控板覆盖原来源。
@@ -915,6 +1174,10 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(followTyping);
         dismissPanel();
         hideKeyboard();
+        if (session != null) {
+            main.removeCallbacks(session.resumeAvc);
+            session.decoder.close();
+        }
         if (pad != null) {
             pad.cancel();
             root.removeView(pad);
@@ -931,6 +1194,7 @@ public final class MainActivity extends Activity {
 
     private void disconnect(String reason) {
         if (session == null && retry == 0) return;
+        clearStill();
         boolean rejected = session != null && session.rejected;
         closeSession();
         retry = 0;
@@ -940,6 +1204,7 @@ public final class MainActivity extends Activity {
         feedback.setText(reason);
         feedback.setTextColor(MUTED);
         root.requestFocus();
+        if (resumed) updates.onIdle();
     }
     @Override public void onBackPressed() {
         if (panel instanceof FrameLayout) dismissPanel();
@@ -950,6 +1215,9 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         resumed = false;
+        clearStill();
+        if (pad != null) pad.cancel();
+        if (session != null) session.clipboardUntil = 0;
         main.removeCallbacks(followTyping);
         if (retry > 0 && pad == null) disconnect("已取消自动重连");
         super.onPause();
@@ -958,5 +1226,9 @@ public final class MainActivity extends Activity {
         // 画中画仍可见时只会暂停；完全不可见后结束共享与声音。
         disconnect(trusted ? "已暂停共享，可直接重新连接" : "已暂停共享，请用新的配对码连接");
         super.onStop();
+    }
+    @Override protected void onDestroy() {
+        updates.close();
+        super.onDestroy();
     }
 }

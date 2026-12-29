@@ -17,7 +17,7 @@ android_custom_package=dev.palmdeck
 PROPERTIES
 find app/src/main/java build/qa/generated -name '*.java' > "$qa/sources"
 javac --release 11 -encoding UTF-8 -d "$qa/classes" -cp .tools/android.jar @"$qa/sources"
-javac --release 11 -encoding UTF-8 -d "$qa/classes" -cp ".tools/android.jar:$qa/classes:$qa/lib/*" tests/qa/{Activity,Pad,Workspace,RemoteSound}Test.java
+javac --release 11 -encoding UTF-8 -d "$qa/classes" -cp ".tools/android.jar:$qa/classes:$qa/lib/*" tests/qa/*Test.java
 cd "$qa"
 java -Djava.io.tmpdir="$qa/tmp" -Drobolectric.offline=true -Drobolectric.dependency.dir="$qa/lib" \
-  -Xmx2g -cp 'classes:lib/*' org.junit.runner.JUnitCore dev.palmdeck.{Activity,Pad,Workspace,RemoteSound}Test
+  -Xmx2g -cp 'classes:lib/*' org.junit.runner.JUnitCore dev.palmdeck.{Activity,Pad,Workspace,RemoteSound,MacProfiles,Update,VideoDecoder}Test

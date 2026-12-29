@@ -2,10 +2,13 @@ package dev.palmdeck;
 
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.graphics.*;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -84,7 +87,13 @@ public class WorkspaceTest {
     // 只模拟接收回调。没有启动 Link 的网络线程，发出的指令全部留在队列中。
     private void connect() throws Exception { connect(true); }
 
-    @SuppressWarnings("unchecked") private void connect(boolean extended) throws Exception {
+    private void connect(boolean extended) throws Exception {
+        handshake(extended);
+        callbacks.frame(jpeg);
+        ShadowLooper.idleMainLooper(50,TimeUnit.MILLISECONDS);
+    }
+
+    @SuppressWarnings("unchecked") private void handshake(boolean extended) throws Exception {
         Field session = field(MainActivity.class,"session");
         var constructor = session.getType().getDeclaredConstructor(MainActivity.class);
         constructor.setAccessible(true);
@@ -96,9 +105,7 @@ public class WorkspaceTest {
         callbacks.capabilities();
         callbacks.quality(true);
         if (extended) acknowledgeExtension();
-        callbacks.frame(jpeg);
         pad = (Pad)field(MainActivity.class,"pad").get(activity);
-        ShadowLooper.idleMainLooper(50,TimeUnit.MILLISECONDS);
     }
 
     private void acknowledgeExtension() throws Exception {
@@ -163,6 +170,7 @@ public class WorkspaceTest {
     private void simulateRecovery() throws Exception {
         scheduleRetry(true);
         connect();
+        assertFalse(activity.holdingFrame());
         assertNull("恢复窗口前不显示整屏",field(Pad.class,"frame").get(pad));
     }
 
@@ -313,11 +321,108 @@ public class WorkspaceTest {
         checkScreenshots(false,false);
     }
 
+    @Test public void videoFailureRetriesAfterJpegWithBackoff() throws Exception {
+        field(Link.class,"features").setBoolean(link,true);
+        callbacks.features();
+        packets.clear();
+        // 模拟切画质时先收到了没有关键帧的预测帧。
+        callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
+        ShadowLooper.idleMainLooper();
+        assertArrayEquals(new byte[]{18,0},packets.removeFirst());
+        assertTrue(packets.isEmpty());
+        callbacks.frame(jpeg);
+        assertArrayEquals(new byte[]{18,1},packets.removeFirst());
+        callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
+        ShadowLooper.idleMainLooper();
+        assertArrayEquals(new byte[]{18,0},packets.removeFirst());
+        callbacks.frame(jpeg);
+        assertTrue(packets.isEmpty());
+        assertFalse(pad.displayingAvc());
+        activity.showTools();
+        assertNotNull(find(root,"上次解码中断 · 缺少新画面的关键帧"));
+        activity.onBackPressed();
+        callbacks.frame(jpeg);
+        ShadowLooper.idleMainLooper(4,TimeUnit.SECONDS);
+        assertTrue(java.util.Arrays.toString(packets.peekFirst()), packets.isEmpty());
+        ShadowLooper.idleMainLooper(1,TimeUnit.SECONDS);
+        assertArrayEquals(new byte[]{18,1},packets.removeFirst());
+        assertFalse(field(VideoDecoder.class,"retry").getBoolean(field(callbacks.getClass(),"decoder").get(callbacks)));
+        callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
+        ShadowLooper.idleMainLooper();
+        assertArrayEquals(new byte[]{18,0},packets.removeFirst());
+        ShadowLooper.idleMainLooper(20,TimeUnit.SECONDS);
+        assertTrue("等待 JPEG 分隔旧帧",packets.isEmpty());
+        callbacks.frame(jpeg);
+        ShadowLooper.idleMainLooper(14,TimeUnit.SECONDS);
+        assertTrue(packets.isEmpty());
+        ShadowLooper.idleMainLooper(1,TimeUnit.SECONDS);
+        assertArrayEquals(new byte[]{18,1},packets.removeFirst());
+        assertTrue(packets.isEmpty());
+        for (int delay : new int[]{30,60,60}) {
+            callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
+            ShadowLooper.idleMainLooper();
+            assertArrayEquals(new byte[]{18,0},packets.removeFirst());
+            callbacks.frame(jpeg);
+            ShadowLooper.idleMainLooper(delay-1,TimeUnit.SECONDS);
+            assertTrue(packets.isEmpty());
+            callbacks.frame(jpeg);
+            ShadowLooper.idleMainLooper(1,TimeUnit.SECONDS);
+            assertArrayEquals(new byte[]{18,1},packets.removeFirst());
+            assertTrue(packets.isEmpty());
+        }
+        callbacks.avc(new byte[]{1},1920,1200,false,() -> {});
+        ShadowLooper.idleMainLooper();
+        callbacks.frame(jpeg);
+        Runnable retry = (Runnable)field(callbacks.getClass(),"resumeAvc").get(callbacks);
+        assertTrue(main.hasCallbacks(retry));
+        activity.onBackPressed();
+        assertFalse(main.hasCallbacks(retry));
+    }
+
+    @Test public void saverRequiresConfirmationAndPersists() throws Exception {
+        field(Link.class,"features").setBoolean(link,true);
+        callbacks.features();
+        packets.clear();
+        callbacks.quality(2);
+        activity.showTools();
+        assertNull(find(root,"省流模式"));
+        activity.onBackPressed();
+        callbacks.saverAvailable();
+        field(Link.class,"supportsSaver").setBoolean(link,true);
+        activity.showTools();
+        click("省流模式");
+        assertArrayEquals(new byte[]{10,3},packets.removeFirst());
+        assertFalse(activity.getPreferences(0).getBoolean("saveData",false));
+        callbacks.quality(3);
+        callbacks.stats("6 fps · 1.60 Mbps · 累计 215.3 MB · 31 ms");
+        assertTrue(activity.getPreferences(0).getBoolean("saveData",false));
+        capture("data-saver");
+        activity.showTools();
+        capture("saver-tools");
+        assertNotNull(find(root,"已开启"));
+        click("断开连接");
+        reopen();
+        connect();
+        field(Link.class,"features").setBoolean(link,true);
+        field(Link.class,"supportsSaver").setBoolean(link,true);
+        callbacks.features();
+        packets.clear();
+        callbacks.quality(2);
+        callbacks.saverAvailable();
+        assertArrayEquals(new byte[]{10,3},packets.removeFirst());
+        callbacks.quality(3);
+        activity.showTools();
+        click("省流模式");
+        assertArrayEquals(new byte[]{10,2},packets.removeFirst());
+        callbacks.quality(2);
+        assertFalse(activity.getPreferences(0).getBoolean("saveData",true));
+    }
+
     @Test public void toggleStatsAndSound() throws Exception {
         activity.showTools();
         capture("tools-landscape");
-        click("性能统计");
-        String stats = "24 fps · 3.20 Mbps · 31 ms";
+        String stats = "6 fps · 1.60 Mbps · 累计 215.3 MB · 31 ms";
+        activity.onBackPressed();
         callbacks.stats(stats);
         assertEquals(stats,field(Pad.class,"metrics").get(pad));
         capture("stats");
@@ -330,10 +435,44 @@ public class WorkspaceTest {
         assertArrayEquals(new byte[]{14,0},packets.removeFirst());
         callbacks.soundState(false);
         activity.showTools();
-        click("性能统计");
+        click("实时流量与性能");
         callbacks.stats(stats);
         assertEquals("",field(Pad.class,"metrics").get(pad));
         assertTrue(packets.isEmpty());
+    }
+
+    @Test public void clipboardIsExplicitAndSessionBound() throws Exception {
+        ClipboardManager local = activity.getSystemService(ClipboardManager.class);
+        local.setPrimaryClip(ClipData.newPlainText("Test","手机中文"));
+        field(Link.class,"features").setBoolean(link,true);
+        callbacks.features();
+        callbacks.quality(2);
+        assertEquals(18,packets.removeFirst()[0]);
+        callbacks.clipboard("未经请求");
+        assertEquals("手机中文",local.getPrimaryClip().getItemAt(0).getText());
+        activity.showTools();
+        click("剪贴板");
+        assertNull(find(root,"从手机复制到 Mac"));
+        assertTrue(packets.isEmpty());
+        field(callbacks.getClass(),"pairedSession").setBoolean(callbacks,true);
+        capture("tools-050");
+        click("剪贴板");
+        capture("clipboard");
+        click("从手机复制到 Mac");
+        byte[] data = packets.removeFirst();
+        assertEquals(19,data[0]);
+        assertEquals("手机中文",new String(data,3,data.length-3,java.nio.charset.StandardCharsets.UTF_8));
+        activity.showTools();
+        click("剪贴板");
+        click("从 Mac 复制到手机");
+        assertArrayEquals(new byte[]{19,0,0},packets.removeFirst());
+        callbacks.clipboard("Mac 文字");
+        callbacks.clipboard("重复响应");
+        assertEquals("Mac 文字",local.getPrimaryClip().getItemAt(0).getText());
+        activity.showTools();
+        click("剪贴板");
+        click("从手机复制到 Mac");
+        assertTrue("敏感内容不再回传",packets.isEmpty());
     }
 
     @Test public void rotateMenuAndIgnoreLateSourceList() throws Exception {
@@ -402,10 +541,85 @@ public class WorkspaceTest {
         assertTrue(packets.isEmpty());
     }
 
+    @Test public void retryHoldsOnlyUntilNewFrameOrTimeout() throws Exception {
+        scheduleRetry(false);
+        assertNotNull(find(root,"网络重连中  ·  1 / 4"));
+        assertNull(find(root,"连接 Mac"));
+        Link.Listener old = callbacks;
+        handshake(true);
+        old.frame(jpeg);
+        assertNotNull(find(root,"正在恢复画面…"));
+        pad.onKeyDown(android.view.KeyEvent.KEYCODE_ENTER,null);
+        assertTrue("旧画面上不能向新连接发送回车",packets.isEmpty());
+        callbacks.frame(jpeg);
+        ShadowLooper.idleMainLooper(50,TimeUnit.MILLISECONDS);
+        pad.onKeyDown(android.view.KeyEvent.KEYCODE_ENTER,null);
+        assertFalse("首帧显示后恢复操作",packets.isEmpty());
+        assertNull(find(root,"网络重连中  ·  1 / 4"));
+        assertNull(find(root,"正在恢复画面…"));
+        scheduleRetry(false);
+        assertNotNull(find(root,"网络重连中  ·  2 / 4"));
+        ShadowLooper.idleMainLooper(6,TimeUnit.SECONDS);
+        assertNull(find(root,"网络重连中  ·  2 / 4"));
+        click("取消重连");
+    }
+
+    private TextureView renderVideo() throws Exception {
+        VideoDecoder decoder = (VideoDecoder)field(callbacks.getClass(),"decoder").get(callbacks);
+        Object stream = field(VideoDecoder.class,"stream").get(decoder);
+        TextureView texture = (TextureView)field(stream.getClass(),"texture").get(stream);
+        field(stream.getClass(),"rendered").setBoolean(stream,true);
+        texture.getSurfaceTextureListener().onSurfaceTextureUpdated(null);
+        ShadowLooper.idleMainLooper();
+        assertTrue(pad.displayingAvc());
+        return texture;
+    }
+
+    private TextureView resizeVideo() throws Exception {
+        callbacks.avc(new byte[]{1},1440,900,true,() -> {});
+        ShadowLooper.idleMainLooper();
+        TextureView texture = renderVideo();
+        callbacks.avc(new byte[]{2},1280,800,true,() -> {});
+        ShadowLooper.idleMainLooper();
+        assertNull(texture.getSurfaceTextureListener());
+        assertNotNull("旧画面应留到新画面可见",texture.getParent());
+        assertNotNull(find(root,"正在恢复画面…"));
+        assertFalse(pad.displayingAvc());
+        return texture;
+    }
+
+    @Test public void resizeKeepsRetiredTextureUntilJpeg() throws Exception {
+        TextureView texture = resizeVideo();
+        callbacks.frame(jpeg);
+        assertNull(texture.getParent());
+        assertNull(find(root,"正在恢复画面…"));
+    }
+
+    @Test public void resizeReleasesOldVideoOnFirstRenderedFrame() throws Exception {
+        TextureView old = resizeVideo();
+        TextureView current = renderVideo();
+        assertNull(old.getParent());
+        assertNotNull(current.getParent());
+        assertFalse(activity.holdingFrame());
+        scheduleRetry(false);
+        assertNotNull(current.getParent());
+        assertNotNull(find(root,"网络重连中  ·  1 / 4"));
+        controller.pause();
+        assertNull(current.getParent());
+    }
+
+    @Test public void inputOnlyDiscardsFrozenVideo() throws Exception {
+        TextureView old = resizeVideo();
+        callbacks.inputOnly(true);
+        assertNull(old.getParent());
+        assertFalse(activity.holdingFrame());
+    }
+
     @Test public void cancelRetry() throws Exception {
         callbacks.interrupted("网络切换");
         assertTrue(main.hasCallbacks(reconnect));
         capture("reconnect");
+        assertNotNull(find(root,"网络重连中  ·  1 / 4"));
         click("取消重连");
         assertFalse(main.hasCallbacks(reconnect));
         assertNotNull(find(root,"连接 Mac"));
@@ -416,6 +630,7 @@ public class WorkspaceTest {
         callbacks.interrupted("网络切换");
         assertTrue(main.hasCallbacks(reconnect));
         controller.pause();
+        assertNull(find(root,"网络重连中  ·  1 / 4"));
         assertFalse(main.hasCallbacks(reconnect));
         controller.resume();
         assertNull(field(MainActivity.class,"session").get(activity));

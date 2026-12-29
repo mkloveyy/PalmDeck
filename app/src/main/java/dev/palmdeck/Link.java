@@ -3,12 +3,15 @@ package dev.palmdeck;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.FilterInputStream;
 import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.ProtocolException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Locale;
@@ -31,6 +34,13 @@ final class Link {
         default void quality(boolean hd) {}
         default void untrusted() {}
         default void extended() {}
+        default void features() {}
+        default void saverAvailable() {}
+        default void editor(int action) { focus(action == 1 || action == 2); }
+        default void editor(int action, int click) { editor(action); }
+        default void quality(int mode) {}
+        default void avc(byte[] au, int width, int height, boolean key, Runnable ack) { ack.run(); }
+        default void clipboard(String text) {}
         default void sources(int[] kinds, long[] ids, String[] names) {}
         default void sourceChanged(boolean ok, float x, float y) {}
         default void audio(byte[] pcm) {}
@@ -46,10 +56,14 @@ final class Link {
     private final Socket socket;
     private final String macIP, phoneIP;
     private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
-    private volatile boolean stopped, extended;
-    private volatile long mediaBytes;
+    private volatile boolean stopped, extended, features, requestedClipboard, avcEnabled;
+    static final int MAX_CLIP = 32768;
+    private volatile boolean supportsSaver;
+    private volatile long received;
+    private long sent;
     private volatile int mediaFrames, rtt = -1;
     private int buttons;
+    private volatile int clickId, videoStops;
     private byte[] pendingMove;
 
     Link(Listener listener, String macIP, String phoneIP) {
@@ -112,11 +126,23 @@ final class Link {
             }
             socket.setTcpNoDelay(true);
             socket.setSoTimeout(15000);
-            DataInputStream in = new DataInputStream(socket.getInputStream());
+            // 统计此连接的应用层字节，包括握手、控制、声音和丢弃的在途帧。
+            DataInputStream in = new DataInputStream(new FilterInputStream(socket.getInputStream()) {
+                @Override public int read() throws IOException {
+                    int value = super.read();
+                    if (value >= 0) received++;
+                    return value;
+                }
+                @Override public int read(byte[] b, int off, int len) throws IOException {
+                    int n = super.read(b,off,len);
+                    if (n > 0) received += n;
+                    return n;
+                }
+            });
             OutputStream out = socket.getOutputStream();
             // PDR2 沿用免码签名，要求 Mac 等待明确选源后再采集。
             String header = !reconnect ? "PD01" + pin : deferVideo ? "PDR200000000" : "PDR100000000";
-            out.write(header.getBytes(StandardCharsets.US_ASCII));
+            send(out,header.getBytes(StandardCharsets.US_ASCII));
             int accepted = in.readUnsignedByte();
             if (reconnect && accepted != 0) {
                 if (accepted != 2) throw new ProtocolException();
@@ -130,7 +156,7 @@ final class Link {
                     finish("暂时无法使用本机配对密钥，请解锁手机后重试");
                     return;
                 }
-                out.write(sized(signature, 0));
+                send(out,sized(signature, 0));
                 accepted = in.readUnsignedByte();
             }
             if (accepted == 0) {
@@ -143,7 +169,7 @@ final class Link {
             float y = in.readUnsignedShort() / 65535f;
             if (stopped) return;
             // 旧版 Mac 忽略未知键码。收到 253 对应的确认后才启用扩展消息。
-            out.write(new byte[]{4, (byte)255, 4, (byte)254, 4, (byte)253});
+            send(out,new byte[]{4, (byte)255, 4, (byte)254, 4, (byte)253});
             boolean supportsExtras = false, registrationPending = false;
             new Thread(() -> write(out), "PalmDeck-out").start();
             listener.connected(x, y);
@@ -160,13 +186,17 @@ final class Link {
                         byte[] jpeg = new byte[size];
                         in.readFully(jpeg);
                         if (stopped) return;
-                        mediaBytes += size;
                         mediaFrames++;
-                        listener.frame(jpeg);
+                        if (videoStops == 0) listener.frame(jpeg);
                         enqueue(new byte[]{7});
                         break;
                     case 2:
-                        listener.focus(in.readUnsignedByte() == 1);
+                        int action = in.readUnsignedByte();
+                        if (action > (features ? 3 : 1)) throw new ProtocolException();
+                        if (features) {
+                            int click = in.readUnsignedShort();
+                            if (currentClick(click)) listener.editor(action, click);
+                        } else listener.editor(action);
                         break;
                     case 3:
                         break;
@@ -203,6 +233,8 @@ final class Link {
                     case 9:
                         if (!extended) {
                             extended = true;
+                            // 旧 Mac 忽略保留键码，在明确答复前不发送 0.5 消息。
+                            key(252);
                             listener.extended();
                         }
                         break;
@@ -220,7 +252,6 @@ final class Link {
                             throw new ProtocolException();
                         byte[] pcm = new byte[length];
                         in.readFully(pcm);
-                        mediaBytes += length;
                         if (!stopped) listener.audio(pcm);
                         break;
                     case 13:
@@ -242,6 +273,54 @@ final class Link {
                         break;
                     case 17:
                         listener.inputOnly(readFlag(in));
+                        break;
+                    case 18:
+                        if (features || in.readUnsignedByte() != 1) throw new ProtocolException();
+                        features = true;
+                        listener.features();
+                        key(251); // 旧 Mac 会忽略。收到确认后才可请求省流档。
+                        break;
+                    case 23:
+                        if (!features || supportsSaver) throw new ProtocolException();
+                        supportsSaver = true;
+                        listener.saverAvailable();
+                        break;
+                    case 19:
+                        int mode = in.readUnsignedByte();
+                        if (!features || mode > (supportsSaver ? 3 : 2)) throw new ProtocolException();
+                        listener.quality(mode);
+                        break;
+                    case 20:
+                        int w = in.readUnsignedShort(), h = in.readUnsignedShort();
+                        boolean keyFrame = readFlag(in);
+                        int n = in.readInt();
+                        if (!features || w < 2 || h < 2 || w > 2560 || h > 2560 ||
+                                ((w | h) & 1) != 0 || n <= 0 || n > 6 * 1024 * 1024)
+                            throw new ProtocolException();
+                        byte[] au = new byte[n];
+                        in.readFully(au);
+                        // 回退 JPEG 时，线上仍可能有至多两帧需要确认。
+                        if (!stopped && avcEnabled && videoStops == 0) {
+                            mediaFrames++;
+                            // Mac 最多保留两个未确认帧。等手机接纳后再确认，网络线程仍能处理控制消息。
+                            listener.avc(au, w, h, keyFrame, () -> enqueue(new byte[]{7}));
+                        } else enqueue(new byte[]{7});
+                        break;
+                    case 21:
+                        int count = in.readUnsignedShort();
+                        if (!features || !requestedClipboard || count > MAX_CLIP) throw new ProtocolException();
+                        byte[] text = new byte[count];
+                        in.readFully(text);
+                        requestedClipboard = false;
+                        try {
+                            listener.clipboard(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(text)).toString());
+                        } catch (CharacterCodingException e) {
+                            throw new ProtocolException();
+                        }
+                        break;
+                    case 22:
+                        if (!features) throw new ProtocolException();
+                        synchronized (this) { if (videoStops > 0) videoStops--; }
                         break;
                     default:
                         throw new ProtocolException();
@@ -299,6 +378,17 @@ final class Link {
         return packet;
     }
 
+    private void send(OutputStream out, byte[] data) throws IOException {
+        out.write(data);
+        sent += data.length;
+    }
+
+    static String total(long bytes) {
+        if (bytes < 1_000_000) return String.format(Locale.ROOT,"%.1f KB",bytes/1e3);
+        if (bytes < 1_000_000_000) return String.format(Locale.ROOT,"%.1f MB",bytes/1e6);
+        return String.format(Locale.ROOT,"%.2f GB",bytes/1e9);
+    }
+
     private void write(OutputStream out) {
         long sampled = System.nanoTime(), heartbeat = sampled + 4_000_000_000L;
         long previousBytes = 0;
@@ -307,18 +397,18 @@ final class Link {
             while (!stopped) {
                 long now = System.nanoTime();
                 if (now - sampled >= 1_000_000_000L) {
-                    long bytes = mediaBytes;
+                    long bytes = received + sent;
                     int frames = mediaFrames, delay = rtt;
                     double seconds = (now - sampled)/1_000_000_000.0;
-                    listener.stats(String.format(Locale.ROOT, "%.0f fps · %.2f Mbps · %s ms",
-                            (frames - previousFrames)/seconds, (bytes - previousBytes)*8e-6/seconds,
+                    listener.stats(String.format(Locale.ROOT, "%.0f fps · %.2f Mbps · 累计 %s · %s ms",
+                            (frames - previousFrames)/seconds, (bytes - previousBytes)*8e-6/seconds, total(bytes),
                             delay < 0 ? "—" : Integer.toString(delay)));
                     sampled = now;
                     previousBytes = bytes;
                     previousFrames = frames;
                     if (extended) {
                         int ms = (int)(System.nanoTime()/1_000_000L);
-                        out.write(new byte[]{15, (byte)(ms >> 24), (byte)(ms >> 16),
+                        send(out,new byte[]{15, (byte)(ms >> 24), (byte)(ms >> 16),
                                 (byte)(ms >> 8), (byte)ms});
                     }
                 }
@@ -336,7 +426,7 @@ final class Link {
                         continue;
                     }
                 }
-                out.write(data);
+                send(out,data);
             }
         } catch (IOException e) {
             interrupted("发送失败，请重新连接");
@@ -360,9 +450,19 @@ final class Link {
         return Math.max(0, Math.min(65535, Math.round(v * 65535f)));
     }
 
+    boolean currentClick(int click) { return click == clickId; }
+
     synchronized void pointer(float x, float y, int mask) {
         int a = position(x), b = position(y);
         byte[] packet = {1, (byte)(a >> 8), (byte)a, (byte)(b >> 8), (byte)b, (byte)mask};
+        if (mask == 1 && buttons != 1) clickId = (clickId + 1) & 65535;
+        // 回报可能晚于下一次点击。仅新版左键释放携带本次编号。
+        if (features && buttons == 1 && mask == 0) {
+            packet = java.util.Arrays.copyOf(packet,8);
+            packet[0] = 20;
+            packet[6] = (byte)(clickId >> 8);
+            packet[7] = (byte)clickId;
+        }
         // Only collapse adjacent absolute moves. Keep each press, release and drag origin.
         if (mask == buttons && pendingMove != null && pendingMove == queue.peekLast()) {
             queue.removeLast();
@@ -396,8 +496,36 @@ final class Link {
 
     void requestWindow() { enqueue(new byte[]{8}); }
     void quality(boolean hd) { enqueue(new byte[]{10, (byte)(hd ? 1 : 0)}); }
+    void quality(int mode) {
+        if (features && mode >= 0 && mode <= (supportsSaver ? 3 : 2)) enqueue(new byte[]{10, (byte)mode});
+    }
+    void codec(boolean h264) {
+        if (!features) return;
+        avcEnabled = h264;
+        enqueue(new byte[]{18, (byte)(h264 ? 1 : 0)});
+    }
+    void videoRendered() {
+        if (supportsSaver && avcEnabled) key(250);
+    }
+    synchronized void requestClipboard() {
+        if (!features || requestedClipboard || stopped) return;
+        requestedClipboard = true;
+        enqueue(new byte[]{19, 0, 0});
+    }
+    boolean sendClipboard(String text) {
+        if (!features || stopped || text.isEmpty() || text.length() > MAX_CLIP) return false;
+        byte[] data = text.getBytes(StandardCharsets.UTF_8);
+        if (data.length > MAX_CLIP) return false;
+        enqueue(ByteBuffer.allocate(3 + data.length).put((byte)19).putShort((short)data.length).put(data).array());
+        return true;
+    }
     void key(int code) { enqueue(new byte[]{4, (byte)code}); }
-    void video(boolean enabled) { enqueue(new byte[]{5, (byte)(enabled ? 1 : 0)}); }
+    synchronized void video(boolean enabled) {
+        // 立即切回画面时，旧流已在途的帧只回 ACK，等 Mac 报告停止后再解码。
+        boolean waitForStop = !enabled && features;
+        if (waitForStop) videoStops++;
+        enqueue(new byte[]{5, (byte)(enabled ? 1 : waitForStop ? 3 : 0)});
+    }
     void resumePad() { if (extended) enqueue(new byte[]{5, 2}); }
     void sources() { if (extended) enqueue(new byte[]{11}); }
     void selectSource(int kind, long id) {

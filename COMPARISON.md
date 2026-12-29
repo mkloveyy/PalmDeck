@@ -1,16 +1,16 @@
 # 用 Android 手机操作 Mac，怎么选？
 
-[回到 PalmDeck](README.md) · [下载 0.4.0](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.4.0) · [提交更正](https://github.com/mkloveyy/PalmDeck/issues/new)
+[回到 PalmDeck](README.md) · [下载 0.6.0](https://github.com/mkloveyy/PalmDeck/releases/tag/v0.6.0) · [提交更正](https://github.com/mkloveyy/PalmDeck/issues/new)
 
 **想单手操作自己那台 Mac？** 如果两端都在用 Tailscale，可以试试 PalmDeck。竖屏时在上半屏看桌面，拇指在下半屏滑动，指尖不会挡住要点的按钮。横过手机，整块屏幕都能当触控板。坐回电脑前，还能关掉画面，继续用手机控制键鼠。
 
-**先看使用条件。** 本页按 PalmDeck 两端均为 0.4.0 介绍。需要 Android 9+、macOS 14+，两端都要安装 Tailscale。[Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0.apk) 可覆盖安装。[Mac 通用包](https://github.com/mkloveyy/PalmDeck/releases/download/v0.4.0/PalmDeck-0.4.0-macOS-universal.zip) 支持 Intel 和 Apple 芯片，采用本地签名，未经 Apple 公证。共享画面需要录屏和辅助功能权限。只用键鼠时，Mac 可以只授予辅助功能权限。
+**先看使用条件。** 本页以 Android 0.5.8 连接 Mac 0.6.0 为主，另支持[从另一台 Mac 控制](README.md#用另一台-mac-连接)。需要 Android 9+、macOS 14+，两端都要安装 Tailscale。[Android APK](https://github.com/mkloveyy/PalmDeck/releases/download/v0.6.0/PalmDeck-0.5.8.apk) 可覆盖安装。[Mac 通用包](https://github.com/mkloveyy/PalmDeck/releases/download/v0.6.0/PalmDeck-0.6.0-macOS-universal.zip) 支持 Intel 和 Apple 芯片，采用本地签名，未经 Apple 公证。共享画面需要录屏和辅助功能权限。只用键鼠时，Mac 可以只授予辅助功能权限。
 
 ## 按需求选
 
 | 我想做什么 | 可以先看 | 使用条件 |
 | --- | --- | --- |
-| 在手机上只看一个窗口，或切换 Mac 已有的显示器 | [PalmDeck](README.md) | 两端更新至 0.4.0，在手机的「会话工具」中选「窗口与显示器」 |
+| 在手机上只看一个窗口，或切换 Mac 已有的显示器 | [PalmDeck](README.md) | 在手机的「会话工具」中选「窗口与显示器」 |
 | 同时看多个窗口，或给 Mac 加一块虚拟屏 | [MeowDisplay](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) | Mac 装配套应用，Android 10+ |
 | 尽量不在 Mac 安装额外应用 | [DualMac](https://play.google.com/store/apps/details?hl=en_GB&id=com.mariuslabs.dualmac)、[bVNC](https://play.google.com/store/apps/details?hl=en&id=com.iiordanov.freebVNC) | 先核对 [Mac 屏幕共享设置](https://support.apple.com/en-gb/guide/mac-help/mh11848/mac)和认证方式 |
 | 手机用浏览器操作 Mac | [CmdPalm](https://github.com/rahatsagor/CmdPalm) | Mac 端运行配套服务 |
@@ -21,17 +21,17 @@
 
 ## PalmDeck 和 MeowDisplay
 
-两款都能用 Tailscale 远程连接、选择单个窗口，也都能关掉视频后继续用触控板。PalmDeck 还可以在[会话工具](app/src/main/java/dev/palmdeck/MainActivity.java#L801-L838)里查看性能统计，或在支持画中画的手机上开小窗观看。系统声音默认关闭，需 Mac 允许、手机开启。即使只看一个窗口，声音也可能包含其他应用和通知。
+两款都能用 Tailscale 远程连接、选择单个窗口，也都能关掉视频后继续用触控板。PalmDeck 还可以在[会话工具](app/src/main/java/dev/palmdeck/MainActivity.java)里查看性能统计，或在支持画中画的手机上开小窗观看。系统声音默认关闭，需 Mac 允许、手机开启。即使只看一个窗口，声音也可能包含其他应用和通知。
 
 | 场景 | PalmDeck | MeowDisplay |
 | --- | --- | --- |
 | 安装 | Android 9+。macOS 14+，本地签名 | [Android 2.0](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) 需要 Android 10+。[Mac 2.2](https://meowdisplay.app/docs) 需要 macOS 14+，支持两种芯片，已做 Apple 公证 |
-| 窗口和显示器 | 普通连接从主屏开始，可切换为[单独采集一个窗口或一块已有显示器](mac/Sources.swift#L6-L29)。支持双指缩放和[放大当前窗口](app/src/main/java/dev/palmdeck/Pad.java#L236-L253)，不创建虚拟屏 | [窗口视图](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android)能选择一个或多个窗口，也能镜像桌面或扩展显示器 |
-| 只用触控板 | 可在 Mac 开启连接前勾选[仅控制键鼠](mac/App.swift#L286-L288)，全程不采集画面和声音。普通连接也能在手机上切到纯触控板，[停止画面和声音](mac/Server.swift#L442-L461) | 关闭 [Video](https://github.com/raiseCatError/meowdisplay/blob/main/README.md#trackpad-mode-without-the-picture) 仍可操作键鼠。用 [Pause](https://meowdisplay.app/features) 暂停串流时，输入也会暂停 |
-| 手机打字 | 在有画面时，点击[能识别的非密码输入框](mac/Desktop.swift#L512-L535)会请求弹出键盘。支持 Mac 组合键，能获取文字光标位置时会[跟随放大](app/src/main/java/dev/palmdeck/Pad.java#L141-L157)。密码框或未识别时可手动打开键盘 | 可点键盘按钮，提供输入预览条和跟随文本光标的缩放。能否点到特定 Mac 输入框就弹出 Android 键盘，仍需实测 |
-| 外出重连 | 首次用八位码配对并记住手机后，可免码再连。前台断网时[最多自动重试 4 次](app/src/main/java/dev/palmdeck/MainActivity.java#L692-L713)。若[无法确认原窗口或副屏](app/src/main/java/dev/palmdeck/MainActivity.java#L599-L614)，会停止恢复。普通切后台会断开 | [配对后可经 Tailscale 连接](https://github.com/raiseCatError/meowdisplay/blob/main/PARITY.md)，远程断线可在前台有限次重试。[允许连接和允许控制分开设置](https://meowdisplay.app/features)，外出前请验证能实际移动指针 |
+| 窗口和显示器 | 普通连接从主屏开始，可切换为[单独采集一个窗口或一块已有显示器](mac/Sources.swift)。支持双指缩放和[放大当前窗口](app/src/main/java/dev/palmdeck/Pad.java)，不创建虚拟屏 | [窗口视图](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android)能选择一个或多个窗口，也能镜像桌面或扩展显示器 |
+| 只用触控板 | 可在 Mac 开启连接前勾选[仅控制键鼠](mac/App.swift)，全程不采集画面和声音。普通连接也能在手机上切到纯触控板，[停止画面和声音](mac/Server.swift) | 关闭 [Video](https://github.com/raiseCatError/meowdisplay/blob/main/README.md#trackpad-mode-without-the-picture) 仍可操作键鼠。用 [Pause](https://meowdisplay.app/features) 暂停串流时，输入也会暂停 |
+| 手机打字 | 在有画面时，点击[能识别的非密码输入框](mac/Desktop.swift)会请求弹出键盘。支持 Mac 组合键，能获取文字光标位置时会[跟随放大](app/src/main/java/dev/palmdeck/Pad.java)。密码框或未识别时可手动打开键盘 | 可点键盘按钮，提供输入预览条和跟随文本光标的缩放。能否点到特定 Mac 输入框就弹出 Android 键盘，仍需实测 |
+| 外出重连 | 首次用八位码配对并记住手机后，可免码再连。前台断网时[最多自动重试 4 次](app/src/main/java/dev/palmdeck/MainActivity.java)。若[无法确认原窗口或副屏](app/src/main/java/dev/palmdeck/MainActivity.java)，会停止恢复。普通切后台会断开 | [配对后可经 Tailscale 连接](https://github.com/raiseCatError/meowdisplay/blob/main/PARITY.md)，远程断线可在前台有限次重试。[允许连接和允许控制分开设置](https://meowdisplay.app/features)，外出前请验证能实际移动指针 |
 
-PalmDeck 0.4.0 的新功能已做模拟桌面、音频和 Android 界面测试。真实手机上的键盘、画中画、跨屏和声音体验仍需验证。外出前请确认 Mac 正在共享，关掉手机 Wi-Fi 试一次。Mac 重启后要手动重新开启共享。
+PalmDeck 已做双客户端回环、模拟桌面、音频和 Android 界面测试。真实手机上的键盘、画中画、跨屏和声音体验仍需验证。外出前请确认 Mac 正在共享，关掉手机 Wi-Fi 试一次。Mac 重启后要手动重新开启共享。
 
 MeowDisplay 的 [Android 平台对照表](https://github.com/raiseCatError/meowdisplay/blob/main/PARITY.md)区分了真机验证与单元测试。开发者报告用手机移动网络和 Tailscale 验证过远程重连。输入预览条做过手机检查，光标跟随只有单元测试记录。两款在相同手机、输入法和网络上的实际差异，见下方复测方法。
 
