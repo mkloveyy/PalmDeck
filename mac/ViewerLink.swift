@@ -36,10 +36,11 @@ final class ViewerLink: ObservableObject {
     @Published private(set) var stats = "等待首帧"
     @Published private(set) var paired = false
     @Published private(set) var applied: MacStream?
-    enum KeyboardMode { case local, commandTab, full }
+    enum KeyboardMode: String { case local, commandTab, full }
     @Published var keyboardMode = KeyboardMode.local
     @Published var keyboardEngaged = false
     @Published private(set) var supportsAppSwitch = false
+    private(set) var supportsPointerModifiers = false
     var canSwitchApps: Bool { ready && source.kind != 2 && supportsAppSwitch && pendingSource == nil }
     @Published var remoteInput = false
     @Published private(set) var modern = false
@@ -51,6 +52,32 @@ final class ViewerLink: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var retrying = false
     let exchange = MacExchange(host: false)
+    @Published private(set) var syncClipboard = false
+    private let defaults: UserDefaults
+    private var preferenceKey: String?
+
+    func chooseClipboard(_ on: Bool) {
+        guard let preferenceKey, !on || permissions & 8 != 0 else { return }
+        syncClipboard = on
+        defaults.set(on, forKey: preferenceKey + ".clipboard")
+        exchange.setSync(on)
+    }
+    func chooseKeyboard(_ mode: KeyboardMode) {
+        keyboardMode = mode
+        if let preferenceKey { defaults.set(mode.rawValue, forKey: preferenceKey + ".keyboard") }
+    }
+    func chooseInput(_ remote: Bool) {
+        remoteInput = remote
+        if let preferenceKey { defaults.set(remote, forKey: preferenceKey + ".remoteInput") }
+    }
+    private func restorePreferences() {
+        guard let preferenceKey else { return }
+        remoteInput = defaults.bool(forKey: preferenceKey + ".remoteInput")
+        if supportsAppSwitch && source.kind != 2 {
+            keyboardMode = KeyboardMode(rawValue: defaults.string(forKey: preferenceKey + ".keyboard") ?? "") ?? .local
+        }
+        syncClipboard = defaults.bool(forKey: preferenceKey + ".clipboard")
+    }
     private var player: ViewerSound?
     private var requestedSound = false
     private var pendingSource: ViewerSource?
@@ -89,7 +116,8 @@ final class ViewerLink: ObservableObject {
     private var pending = 0
     private let keyForHost: (String,Bool) -> P256.Signing.PrivateKey?
 
-    init(key: @escaping (String,Bool) -> P256.Signing.PrivateKey? = ViewerKey.load) {
+    init(defaults: UserDefaults = .standard, key: @escaping (String,Bool) -> P256.Signing.PrivateKey? = ViewerKey.load) {
+        self.defaults = defaults
         keyForHost = key
     }
 
@@ -144,7 +172,8 @@ final class ViewerLink: ObservableObject {
                         close("无法使用本机配对密钥。"); return
                     }
                     send([0, UInt8(sig.count)] + sig)
-                    accepted(host, resumed: true, remember: false)
+                    let device = key.publicKey.derRepresentation.base64EncodedString()
+                    accepted(host, preferences: "viewer.\(host).\(device)")
                 }
             } else if response.first == 1 && key == nil {
                 begin(host, resumed: false, remember: remember)
@@ -152,10 +181,11 @@ final class ViewerLink: ObservableObject {
         }
     }
 
-    private func accepted(_ host: String, resumed: Bool, remember: Bool) {
+    private func accepted(_ host: String, preferences: String) {
         read(1) { [self] data in
             guard data.first == 1 else { close("授权无效，请重新输入配对码。"); return }
-            begin(host, resumed: resumed, remember: remember)
+            preferenceKey = preferences
+            begin(host, resumed: true, remember: false)
         }
     }
 
@@ -165,6 +195,10 @@ final class ViewerLink: ObservableObject {
             message = ""
             if remember {
                 if let der = keyForHost(host, true)?.publicKey.derRepresentation {
+                    // 重新配对须重新同意，不复用同一地址的旧许可。
+                    for name in ["clipboard","keyboard","remoteInput"] {
+                        defaults.removeObject(forKey: "viewer.\(host).\(der.base64EncodedString()).\(name)")
+                    }
                     send([9,0,UInt8(der.count)] + der)
                 } else { message = "无法保存钥匙串，本次为临时连接。" }
             }
@@ -201,6 +235,10 @@ final class ViewerLink: ObservableObject {
         connection?.cancel()
         connection = nil
         exchange.disconnect()
+        preferenceKey = nil
+        syncClipboard = false
+        remoteInput = false
+        keyboardEngaged = false
         requestedSound = false
         player = nil
         sound = false
@@ -208,6 +246,7 @@ final class ViewerLink: ObservableObject {
         modern = false
         keyboardMode = .local
         supportsAppSwitch = false
+        supportsPointerModifiers = false
         ready = false
         applied = nil
         lastImage = nil
@@ -256,6 +295,14 @@ final class ViewerLink: ObservableObject {
 
     func input(_ bytes: [UInt8]) {
         guard ready, pendingSource == nil else { return }
+        if bytes == [13,9,1] || bytes == [13,9,9] || bytes == [13,9,11] {
+            exchange.paste { [weak self] in
+                guard let self, ready, pendingSource == nil else { return }
+                send(bytes)
+            }
+            return
+        }
+        if bytes.first != 1 || bytes.last != 0 { exchange.cancelPaste() }
         send(bytes)
     }
 
@@ -274,6 +321,7 @@ final class ViewerLink: ObservableObject {
 
     func select(_ choice: ViewerSource) {
         guard modern, pendingSource == nil, !confirmFrame, sources.contains(choice) else { return }
+        exchange.cancelPaste()
         if canSwitchApps { input([13,55,8]) }
         if keyboardMode == .full { keyboardMode = .local }
         pendingSource = choice
@@ -402,14 +450,17 @@ final class ViewerLink: ObservableObject {
             case 25:
                 read(1) { [self] data in
                     supportsAppSwitch = (data.first ?? 0) & 0x80 != 0
-                    permissions = (data.first ?? 0) & 7
+                    supportsPointerModifiers = (data.first ?? 0) & 0x40 != 0
+                    permissions = (data.first ?? 0) & (preferenceKey == nil ? 7 : 15)
                     exchange.permissions = permissions
                     if !modern {
                         modern = true
                         exchange.output = { [weak self] in self?.send(Array($0)) }
+                        restorePreferences()
                         if !supportsAppSwitch { quality = quality.legacy }
                         send(automatic ? [22,1] : quality.packet)
                     }
+                    exchange.setSync(syncClipboard)
                     next()
                 }
             case 27:

@@ -34,9 +34,9 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     private weak var session: ViewerLink?
 
     func configureSwitching(_ link: ViewerLink) {
+        session = link
         guard switchEnabled != link.canSwitchApps || mode != link.keyboardMode else { return }
         stopRouting()
-        session = link
         switchEnabled = link.canSwitchApps
         mode = link.keyboardMode
         unavailable = { [weak link, mode] in
@@ -49,7 +49,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     }
 
     @objc private func startRouting() {
-        guard keyboardTap == nil, switchEnabled, mode != .local, acceptsKeys, window?.isKeyWindow == true,
+        guard keyboardTap == nil, switchEnabled, mode != .local, engaged, window?.isKeyWindow == true,
               window?.firstResponder === self, NSApp.isActive else { return }
         let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
         guard AXIsProcessTrusted(), let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
@@ -83,6 +83,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     }
 
     @objc func stopRouting() {
+        session?.exchange.cancelPaste()
         if let tap = keyboardTap {
             CFMachPortInvalidate(tap)
             keyboardTap = nil
@@ -113,7 +114,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     }
     // 只在系统分发前接管已支持的组合键。锁屏、截图、强制退出和普通输入留给系统分发。
     func routeSystemShortcut(_ event: NSEvent) -> Bool {
-        guard switchEnabled, mode != .local, acceptsKeys, event.type == .keyDown else { return false }
+        guard switchEnabled, mode != .local, engaged, event.type == .keyDown else { return false }
         let flags = event.modifierFlags.intersection([.command,.control,.option,.shift])
         if event.keyCode == 48 && flags.subtracting(.shift) == .command {
             step(.command, reverse: flags.contains(.shift))
@@ -134,7 +135,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     private func handleSwitcher(_ event: NSEvent) -> Bool {
         if event.keyCode == 53, switchModifier != nil { endSwitch(cancel: true); return true }
         let flags = event.modifierFlags.intersection([.option,.command,.control])
-        guard switchEnabled, event.keyCode == 48, flags == .option || (mode != .local && flags == .command)
+        guard switchEnabled, event.keyCode == 48, flags == .option || (mode != .local && engaged && flags == .command)
         else { return false }
         step(flags, reverse: event.modifierFlags.contains(.shift))
         return true
@@ -201,13 +202,16 @@ final class RemoteCanvas: NSView, NSTextInputClient {
         area = tracking
         addTrackingArea(tracking)
     }
-    private func sendPointer(_ value: UInt8) {
+    private func sendPointer(_ value: UInt8, modifiers: NSEvent.ModifierFlags = []) {
         let rect = picture.frame
         guard rect.width > 0 && rect.height > 0 else { return }
         let x = Int((min(1,max(0,(point.x - rect.minX)/rect.width)) * 65535).rounded())
         let y = Int((min(1,max(0,(point.y - rect.minY)/rect.height)) * 65535).rounded())
+        // 低两位是按钮，其余四位与键盘修饰键一致。老主机只接受 0、1、2。
+        let flags: UInt8 = (button != 0 || value != 0) && session?.supportsPointerModifiers == true
+            ? Self.modifiers(modifiers) : 0
         button = value
-        output?([1, UInt8(x >> 8), UInt8(x & 255), UInt8(y >> 8), UInt8(y & 255), value])
+        output?([1, UInt8(x >> 8), UInt8(x & 255), UInt8(y >> 8), UInt8(y & 255), value | (flags << 2)])
     }
     override func becomeFirstResponder() -> Bool {
         DispatchQueue.main.async { [weak self] in self?.startRouting() }
@@ -224,7 +228,7 @@ final class RemoteCanvas: NSView, NSTextInputClient {
         let p = convert(event.locationInWindow, from: nil)
         guard button != 0 || picture.frame.contains(p) else { return }
         point = p
-        sendPointer(value)
+        sendPointer(value, modifiers: event.modifierFlags)
     }
     override func mouseExited(with event: NSEvent) {
         if mode == .full { stopRouting(); inputContext?.discardMarkedText(); unmarkText() }
@@ -232,10 +236,14 @@ final class RemoteCanvas: NSView, NSTextInputClient {
     private func focusCanvas(_ event: NSEvent) {
         guard picture.frame.contains(convert(event.locationInWindow, from: nil)) else { return }
         window?.makeFirstResponder(self)
-        if mode == .full {
+        if mode != .local {
             engaged = true
             startRouting()
         }
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event, event.type == .leftMouseDown, session?.ready == true else { return false }
+        return picture.frame.contains(convert(event.locationInWindow, from: nil))
     }
     override func mouseDown(with event: NSEvent) {
         focusCanvas(event)
@@ -261,11 +269,12 @@ final class RemoteCanvas: NSView, NSTextInputClient {
                       UInt8(truncatingIfNeeded: dy >> 8),UInt8(truncatingIfNeeded: dy)])
         }
     }
-    private func shortcut(_ event: NSEvent) {
-        let m = event.modifierFlags
-        let flags: UInt8 = (m.contains(.command) ? 1 : 0) | (m.contains(.option) ? 2 : 0)
+    private static func modifiers(_ m: NSEvent.ModifierFlags) -> UInt8 {
+        return (m.contains(.command) ? 1 : 0) | (m.contains(.option) ? 2 : 0)
             | (m.contains(.control) ? 4 : 0) | (m.contains(.shift) ? 8 : 0)
-        if event.keyCode < 128 { output?([13,UInt8(event.keyCode),flags]) }
+    }
+    private func shortcut(_ event: NSEvent) {
+        if event.keyCode < 128 { output?([13,UInt8(event.keyCode),Self.modifiers(event.modifierFlags)]) }
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard acceptsKeys, window?.firstResponder === self, event.type == .keyDown else { return false }

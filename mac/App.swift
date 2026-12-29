@@ -295,7 +295,7 @@ struct HostView: View {
     @State private var inspecting = false
     @State private var macOptions = false
     @State private var viewerMode = false
-    @StateObject private var viewer = ViewerController()
+    @ObservedObject var viewer: ViewerController
     @State private var showingUpdates = false
 
     private func address(_ title: String, _ value: Binding<String>) -> some View {
@@ -352,7 +352,7 @@ struct HostView: View {
             macOptions = true
             return true
         }
-        .onAppear { host.observeLifecycle(); host.refresh() }
+        .onAppear { if viewer.link.busy { viewerMode = true }; host.observeLifecycle(); host.refresh() }
     }
 
     @ViewBuilder private var hostControls: some View {
@@ -546,10 +546,12 @@ private struct ReadinessView: View {
 }
 
 private struct HostMenu: View {
+    @ObservedObject var viewer: ViewerController
     @ObservedObject var host: Host
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         Text("PalmDeck · \(host.stateLabel)")
+        if viewer.link.live { Button("返回远程桌面") { viewer.show() } }
         Button("显示控制面板") {
             openWindow(id: "palmdeck")
             NSApplication.shared.activate()
@@ -563,6 +565,12 @@ private struct HostMenu: View {
 }
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
+    let viewer = ViewerController()
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard viewer.link.live else { return true }
+        viewer.show()
+        return false
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
@@ -574,11 +582,11 @@ struct PalmDeckApp: App {
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     var body: some Scene {
         Window("PalmDeck \(version)", id: "palmdeck") {
-            HostView(host: host, updates: updates)
+            HostView(host: host, updates: updates, viewer: delegate.viewer)
         }.windowResizability(.contentSize)
         MenuBarExtra("PalmDeck · \(host.stateLabel)", systemImage: updates.available != nil ? "arrow.down.circle.fill" :
                          host.listening ? "display.and.arrow.down" : "display") {
-            HostMenu(host: host)
+            HostMenu(viewer: delegate.viewer, host: host)
         }
     }
 }

@@ -557,6 +557,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var lastClickTime: TimeInterval = 0
     var editorHitPoint: CGPoint? { held == 1 && lastPointer == lastClickPoint ? lastPointer : nil }
     private var lastClickButton = 0
+    private var lastClickModifiers: UInt8 = 0
     private var clickCount: Int64 = 0
 
     static func relativeCursor(_ point: CGPoint?, in bounds: CGRect, window: Bool) -> CGPoint {
@@ -584,7 +585,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         lastClickTime = 0
     }
 
-    func pointer(x: Double, y: Double, buttons: Int) {
+    func pointer(x: Double, y: Double, buttons: Int, modifiers: UInt8) {
         guard (0...2).contains(buttons) else { return }
         if buttons == 0 { ignoreUntilRelease = false }
         guard !ignoreUntilRelease, let screen = inputBounds, let point = Self.point(x: x, y: y, in: screen),
@@ -597,37 +598,43 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         lastPointer = point
         if case .window = source { windowCursor = CGPoint(x: x, y: y) }
         if held != 0 && held != buttons {
-            mouseUp(at: point)
+            mouseUp(at: point, modifiers: modifiers)
             if buttons == 0 { return }
         }
         if buttons == 0 {
             mouse(.mouseMoved, point)
         } else if held == buttons {
-            mouse(held == 1 ? .leftMouseDragged : .rightMouseDragged, point)
+            mouse(held == 1 ? .leftMouseDragged : .rightMouseDragged, point, modifiers)
         } else {
             let now = ProcessInfo.processInfo.systemUptime
             let repeatClick = now - lastClickTime <= NSEvent.doubleClickInterval &&
-                lastClickButton == buttons && hypot(point.x - lastClickPoint.x, point.y - lastClickPoint.y) <= 5
+                lastClickButton == buttons && lastClickModifiers == modifiers && hypot(point.x - lastClickPoint.x, point.y - lastClickPoint.y) <= 5
             clickCount = repeatClick ? min(3, clickCount + 1) : 1
             lastClickButton = buttons
+            lastClickModifiers = modifiers
             lastClickTime = now
             lastClickPoint = point
             held = buttons
             pressedBounds = screen
-            mouse(held == 1 ? .leftMouseDown : .rightMouseDown, point)
+            mouse(held == 1 ? .leftMouseDown : .rightMouseDown, point, modifiers)
         }
     }
 
-    private func mouseUp(at point: CGPoint) {
-        mouse(held == 1 ? .leftMouseUp : .rightMouseUp, point)
+    private func mouseUp(at point: CGPoint, modifiers: UInt8 = 0) {
+        mouse(held == 1 ? .leftMouseUp : .rightMouseUp, point, modifiers)
         held = 0
     }
 
-    private func mouse(_ type: CGEventType, _ point: CGPoint) {
+    private func mouse(_ type: CGEventType, _ point: CGPoint, _ modifiers: UInt8 = 0) {
+        Self.mouseEvent(type, point, right: held == 2, count: held == 0 ? 0 : clickCount, modifiers: modifiers)?.post(tap: .cghidEventTap)
+    }
+
+    static func mouseEvent(_ type: CGEventType, _ point: CGPoint, right: Bool, count: Int64, modifiers: UInt8) -> CGEvent? {
         let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
-                            mouseButton: held == 2 ? .right : .left)
-        if held != 0 { event?.setIntegerValueField(.mouseEventClickState, value: clickCount) }
-        event?.post(tap: .cghidEventTap)
+                            mouseButton: right ? .right : .left)
+        if count != 0 { event?.setIntegerValueField(.mouseEventClickState, value: count) }
+        event?.flags = eventFlags(modifiers)
+        return event
     }
 
     func scroll(dx: Int, dy: Int) {
@@ -674,6 +681,10 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
               (24...51).contains(key) || (82...92).contains(key) || (96...101).contains(key) ||
               [53,65,67,69,71,75,76,78,81,103,109,111,118,120,122,115,116,117,119,121,123,124,125,126].contains(key)
         else { return nil }
+        return eventFlags(flags)
+    }
+
+    private static func eventFlags(_ flags: UInt8) -> CGEventFlags {
         var result = CGEventFlags()
         if flags & 1 != 0 { result.insert(.maskCommand) }
         if flags & 2 != 0 { result.insert(.maskAlternate) }

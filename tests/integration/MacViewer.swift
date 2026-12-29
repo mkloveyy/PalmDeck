@@ -19,7 +19,11 @@ import VideoToolbox
         let host = Server(local:"127.0.0.1", peer:"127.0.0.2", port:port, defaults:d)
         host.macPeer = "127.0.0.1"
         let clientKey = P256.Signing.PrivateKey()
-        let link = ViewerLink(key: { _,_ in clientKey })
+        let link = ViewerLink(defaults:d,key: { _,_ in clientKey })
+        let a = NSPasteboard.withUniqueName(), b = NSPasteboard.withUniqueName()
+        defer { a.releaseGlobally(); b.releaseGlobally() }
+        host.macExchange.board = { a }
+        link.exchange.board = { b }
         var code = ""
         host.status = { _,pin,_ in if let pin { code = pin } }
         func wait(_ label: String, _ condition: () -> Bool) {
@@ -59,10 +63,11 @@ import VideoToolbox
         wait("切回自动 60 帧") { link.applied == highRate }
         link.changeMode(automatic: false)
         wait("保留手动参数") { link.applied == highRate.legacy }
-        host.macAccess = 7
+        host.macAccess = 15
         link.setQuality(.office)
         wait("手动档") { link.applied == .office }
-        precondition(link.permissions == 0)
+        link.chooseClipboard(true)
+        precondition(link.permissions == 0 && !link.exchange.syncing && !link.syncClipboard)
         link.setQuality(nil)
         wait("回到自动") { link.applied == highRate }
         precondition(host.macTrusted && host.macConnected && host.preferenceDevice == phone)
@@ -124,12 +129,41 @@ import VideoToolbox
             NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
                 windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: repeatKey, keyCode: code)!
         }
+        func clickCanvas(_ modifiers: NSEvent.ModifierFlags = []) {
+            let p = canvas.convert(NSPoint(x:canvas.bounds.midX,y:canvas.bounds.midY),to:nil)
+            func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with:type,location:p,modifierFlags:modifiers,timestamp:0,
+                    windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            }
+            let click = mouse(.leftMouseDown)
+            precondition(canvas.acceptsFirstMouse(for:click))
+            canvas.mouseDown(with:click)
+            if !modifiers.isEmpty { canvas.mouseDragged(with:mouse(.leftMouseDragged)) }
+            canvas.mouseUp(with:mouse(.leftMouseUp))
+        }
         // 手机松开鼠标后会异步报告焦点。只比较本段 Mac 的键盘指令，保留次数和顺序。
         var start = events.count
         func keyboardEvents() -> [String] {
             events.dropFirst(start).filter { $0.hasPrefix("switch ") || $0.hasPrefix("shortcut ") }
         }
         precondition(window.makeFirstResponder(canvas))
+        precondition(link.supportsPointerModifiers)
+        for flags: NSEvent.ModifierFlags in [.command,[.command,.shift],.option,.shift,.control] {
+            clickCanvas(flags)
+        }
+        let clicks = [(1,1),(1,9),(1,2),(1,8),(2,4)].flatMap { b, f in
+            ["modified \(b) \(f)", "modified \(b) \(f)", "modified 0 \(f)"]
+        }
+        wait("组合点击、拖动与释放") { events.dropFirst(start).filter { $0.hasPrefix("modified ") } == clicks }
+        // 地址栏、新标签、恢复标签、刷新、查找、前进后退、缩放及编辑。
+        let keys: [UInt16] = [37,17,15,3,33,30,24,27,29,0,7,8,9,6]
+        for code in keys { precondition(view.performKeyEquivalent(with:keyEvent(code,.command))) }
+        for code: UInt16 in [17,6] { precondition(view.performKeyEquivalent(with:keyEvent(code,[.command,.shift]))) }
+        wait("浏览器和编辑快捷键") {
+            keyboardEvents() == keys.map { "shortcut \($0) 1" } + ["shortcut 17 9","shortcut 6 9"]
+        }
+        print("PASS 组合点击、拖动与释放，浏览器及编辑快捷键")
+        start = events.count
         precondition(view.performKeyEquivalent(with: keyEvent(48,.option)))
         canvas.keyDown(with: keyEvent(48,[.option,.shift]))
         canvas.flagsChanged(with: keyEvent(58,[],.flagsChanged))
@@ -141,6 +175,8 @@ import VideoToolbox
         link.remoteInput = false
         wait("切回本机输入法") { !canvas.remoteInput }
         precondition(findCanvas(view) === canvas)
+        precondition(!canvas.routeSystemShortcut(keyEvent(48,.command)))
+        clickCanvas()
         precondition(!canvas.routeSystemShortcut(keyEvent(12,.command)))
         canvas.keyDown(with: keyEvent(48,.command))
         canvas.keyDown(with: keyEvent(53,.command))
@@ -165,13 +201,6 @@ import VideoToolbox
         wait("全键盘开关") { canvas.mode == .full }
         let quit = keyEvent(12,.command)
         precondition(!canvas.routeSystemShortcut(quit))
-        func clickCanvas() {
-            let p = canvas.convert(NSPoint(x:canvas.bounds.midX,y:canvas.bounds.midY),to:nil)
-            let click = NSEvent.mouseEvent(with:.leftMouseDown,location:p,modifierFlags:[],timestamp:0,
-                windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
-            canvas.mouseDown(with:click)
-            canvas.mouseUp(with:click)
-        }
         clickCanvas()
         precondition(canvas.routeSystemShortcut(quit))
         precondition(canvas.routeSystemShortcut(keyEvent(12,.command,repeatKey:true)))
@@ -232,7 +261,43 @@ import VideoToolbox
         precondition(host.phoneConnected)
         connect("")
         wait("免码") { link.live && link.paired && link.lastImage != nil }
-        wait("远程权限") { link.permissions == 7 }
+        wait("远程权限") { link.permissions == 15 }
+        precondition(!link.exchange.syncing && !host.macExchange.syncing)
+        link.chooseClipboard(true)
+        link.chooseInput(true)
+        link.chooseKeyboard(.full)
+        wait("双方开启") { host.macExchange.syncing && link.exchange.syncing }
+        a.clearContents()
+        a.setString("模拟主机",forType:.string)
+        wait("自动同步到控制端") { b.string(forType:.string) == "模拟主机" && !host.macExchange.busy }
+        b.clearContents()
+        b.setString("模拟控制端",forType:.string)
+        start = events.count
+        link.input([13,9,1])
+        precondition(link.exchange.busy)
+        wait("自动同步后再粘贴") {
+            a.string(forType:.string) == "模拟控制端" && !link.exchange.busy && keyboardEvents() == ["shortcut 9 1"]
+        }
+        b.clearContents()
+        b.setString("失焦取消粘贴",forType:.string)
+        link.input([13,9,1])
+        canvas.stopRouting()
+        link.input([13,8,1])
+        wait("失焦取消粘贴") { !link.exchange.busy && keyboardEvents() == ["shortcut 9 1","shortcut 8 1"] }
+        link.close()
+        wait("断开清理") { !host.macConnected && !host.macExchange.syncing && !link.exchange.syncing }
+        b.clearContents()
+        b.setString("断开期间不发送",forType:.string)
+        connect("")
+        wait("恢复偏好") { link.ready && link.exchange.syncing && host.macExchange.syncing }
+        precondition(link.remoteInput && link.keyboardMode == .full && !link.keyboardEngaged)
+        link.exchange.pollClipboard()
+        precondition(!link.exchange.busy && a.string(forType:.string) == "失焦取消粘贴")
+        link.chooseInput(false)
+        link.chooseKeyboard(.local)
+        link.chooseClipboard(false)
+        wait("双端停用") { !host.macExchange.syncing && !link.exchange.syncing }
+        print("PASS 免码恢复剪贴板、输入法和键盘模式，重连不接管按键，不外发断开期间内容")
         precondition(link.automatic && link.applied == highRate)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -266,6 +331,8 @@ import VideoToolbox
             link.input([13,49,4])
             wait("恢复控制") { events.contains("shortcut 49 4") }
         }
+        host.macAccess = 15
+        wait("已重新授权") { link.permissions == 15 }
         let starts = events.filter { $0 == "start" }.count
         let selected = link.source
         host.stop()
@@ -273,12 +340,14 @@ import VideoToolbox
         host.start()
         wait("自动免码重连并恢复窗口") { link.live && link.ready && !link.retrying && link.source == selected }
         precondition(events.filter { $0 == "start" }.count == starts && events.contains("prepare"))
-        precondition(link.permissions == 0)
+        precondition(link.permissions == 9 && !link.syncClipboard && !link.remoteInput && link.keyboardMode == .local)
+        precondition(!host.macExchange.syncing && !link.exchange.syncing)
         let resumedPhone = phoneConnect()
         print("PASS Mac 远程输入、自动与手动档、分项授权、窗口及副屏、断线恢复时不采集主屏")
         host.forgetMac()
         wait("单独撤销") { !link.busy && !host.macConnected }
         precondition(!host.macTrusted && host.trusted && host.preferenceDevice == phone)
+        precondition(d.object(forKey:"macClipboardAccess") == nil)
         connect("")
         wait("拒绝已撤销的密钥") { !link.busy }
         precondition(d.data(forKey:"trustedXiaomiPublicKey") == phone && d.dictionary(forKey:"phonePreferences")?["wake"] as? Bool == true)
