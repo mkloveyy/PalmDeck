@@ -1,0 +1,40 @@
+README.en.md
+  s_de6c90f1991906::t_9ecacb58131b48 13,21,130
+app/src/main/AndroidManifest.xml
+  s_de6c90f1991906::t_ad9bb04ea8b7ab 2
+app/src/main/java/dev/palmdeck/MainActivity.java
+  s_de6c90f1991906::t_ad9bb04ea8b7ab 545-546,550,654,669-670,672
+  s_de6c90f1991906::t_c4bfe978a99662 547-549,551-558,644,647,653,655,657,671,1098-1101
+mac/Info.plist
+  s_de6c90f1991906::t_ad9bb04ea8b7ab 9-10
+tests/qa/WorkspaceTest.java
+  s_de6c90f1991906::t_756de11a30b918 318,337-338,342-354
+  s_de6c90f1991906::t_733d42ad444954 355-373
+  s_de6c90f1991906::t_af88c5e4fbe963 339-341
+tests/VideoTest.swift
+  s_de6c90f1991906::t_c2805901b4eec9 13,15-16,19-20,23,25-27
+README.md
+  s_de6c90f1991906::t_9ecacb58131b48 21,29,148
+tests/CaptureSourceTest.swift
+  s_de6c90f1991906::t_c2805901b4eec9 79,81-85
+mac/VideoEncoder.swift
+  s_de6c90f1991906::t_7690ad65e42fed 15-17,46-53
+mac/Desktop.swift
+  s_de6c90f1991906::t_7690ad65e42fed 17,181,189-192,365-366,382,406,410,489,518-526
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "e2a2c8abfcbb9a24d815a933436bc7a6b9781401",
+  "prompts": {},
+  "sessions": {
+    "s_de6c90f1991906": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b188-acbe-7e30-b70c-3725b2709444",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "mkloveyy <mkloveyy@users.noreply.github.com>"
+    }
+  }
+}
