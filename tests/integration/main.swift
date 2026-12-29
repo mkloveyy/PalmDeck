@@ -116,7 +116,8 @@ final class Desktop {
     func editorHit() -> EditorHit? { pressed }
     func editorAction(_ hit: EditorHit?) -> UInt8? { hit?.action }
     func frontWindow() -> CGRect? { CGRect(x: 0.12, y: 0.21, width: 0.43, height: 0.56) }
-    func pointer(x: Double, y: Double, buttons: Int) {
+    func pointer(x: Double, y: Double, buttons: Int, modifiers: UInt8) {
+        if modifiers != 0 { events.append("modified \(buttons) \(modifiers)") }
         pressed = buttons == 1 ? EditorHit(action: x < 0.5 ? 2 : 3) : nil
         events.append("pointer \(Int((x*100).rounded())) \(Int((y*100).rounded())) \(buttons)")
     }

@@ -63,6 +63,13 @@ enum CaptureSourceTest {
         let video = Desktop.configuration(size: CGSize(width: 2689, height: 1341), pixelScale: 2,
                                           profile: VideoProfile(hd: true, h264: true))
         precondition(video.width == 2560 && video.height.isMultiple(of: 2) && video.minimumFrameInterval.timescale == 30)
+        for type: CGEventType in [.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+            let click = Desktop.mouseEvent(type, center, right: false, count: 1, modifiers: 9)!
+            precondition(click.type == type && click.flags == [.maskCommand,.maskShift])
+            precondition(click.getIntegerValueField(.mouseEventClickState) == 1)
+        }
+        precondition(Desktop.mouseEvent(.rightMouseDown, center, right: true, count: 1, modifiers: 4)?.flags == .maskControl)
+        precondition(Desktop.mouseEvent(.leftMouseDown, center, right: false, count: 1, modifiers: 0)?.flags == [])
         precondition(Desktop.shortcutFlags(key: 8, flags: 1) == .maskCommand)
         precondition(Desktop.shortcutFlags(key: 123, flags: 14) == [.maskAlternate, .maskControl, .maskShift])
         precondition(Desktop.shortcutFlags(key: 31, flags: 16) == nil)

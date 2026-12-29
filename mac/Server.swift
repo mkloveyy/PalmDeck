@@ -25,7 +25,7 @@ final class Server {
     var macExchange: MacExchange { viewer.exchange }
     var macAccess: UInt8 {
         get { viewer.access }
-        set { viewer.access = newValue }
+        set { viewer.access = newValue; viewer.saveClipboardAccess() }
     }
     var macConnected: Bool { viewer.active }
     var macPeer: String {
@@ -60,6 +60,7 @@ final class Server {
         guard !running else { return }
         phoneAddress = IPv4Address(peer ?? self.peer)
         viewerAddress = IPv4Address(macPeer)
+        viewer.restoreClipboardAccess()
         guard let address = IPv4Address(local ?? self.local),
               phoneAddress != nil || viewerAddress != nil, phoneAddress != viewerAddress else {
             stop("请检查两台设备的 Tailscale IPv4 地址。")
@@ -141,7 +142,7 @@ final class Server {
         listener = nil
         phone.stop(phoneReason)
         viewer.stop(nil)
-        macAccess = 0
+        viewer.access = 0
         pin = ""
         status?(message, nil, false)
     }
@@ -168,12 +169,27 @@ private final class PeerSession {
     let exchange = MacExchange(host: true)
     var access: UInt8 = 0 { didSet { updateAccess() } }
 
+    // 仅记住与已授权控制端公钥、地址绑定的剪贴板选项，文件和声音仍按次授权。
+    private let clipboardKey = "macClipboardAccess"
+    func saveClipboardAccess() {
+        guard let key = viewerKey else { return }
+        let mask = Int(access & 9)
+        if mask == 0 { defaults.removeObject(forKey: clipboardKey); return }
+        defaults.set(["device": key.derRepresentation, "address": macPeer, "mask": mask], forKey: clipboardKey)
+    }
+    func restoreClipboardAccess() {
+        guard let key = viewerKey, let saved = defaults.dictionary(forKey: clipboardKey),
+              saved["device"] as? Data == key.derRepresentation, saved["address"] as? String == macPeer,
+              let mask = saved["mask"] as? Int else { return }
+        access = UInt8(mask & 9)
+    }
+
     private func updateAccess() {
         guard active, modern else { return }
         let mask: UInt8 = pairedSession && macTrusted ? access : 0
         allowSystemSound = mask & 4 != 0
         exchange.permissions = mask
-        send(Data([25, mask | 0x80])) // 高位表示支持按住 ⌘ 连续切换
+        send(Data([25, mask | 0xc0])) // 0x80 连续切换应用，0x40 鼠标组合键
     }
 
     private func apply(_ settings: MacStream) {
@@ -196,6 +212,7 @@ private final class PeerSession {
         return try? P256.Signing.PublicKey(derRepresentation: der)
     }
     func forgetMac() {
+        defaults.removeObject(forKey: clipboardKey)
         defaults.removeObject(forKey: macKey)
         defaults.removeObject(forKey: "trustedViewerIP")
         disconnect()
@@ -344,6 +361,7 @@ private final class PeerSession {
         canRegister = false
         if fromMac {
             access = 0
+            defaults.removeObject(forKey: clipboardKey)
             defaults.set(key.derRepresentation, forKey: macKey)
             defaults.set(macPeer, forKey: "trustedViewerIP")
             send(Data([7, 1]))
@@ -441,11 +459,11 @@ private final class PeerSession {
                     return
                 case 1, 20:
                     guard self.canInput else { break }
-                    let mask = Int(body[4])
-                    guard mask <= 2 else { self.disconnect(); return }
+                    let mask = Int(body[4] & 3), modifiers = body[4] >> 2
+                    guard mask <= 2, modifiers <= 15, modifiers == 0 || (self.fromMac && self.modern) else { self.disconnect(); return }
                     let click = self.lastButton == 1 && mask == 0
                     let hit = click && !self.fromMac && self.features && self.video ? self.desktop.editorHit() : nil
-                    self.desktop.pointer(x: Double(number(0))/65535, y: Double(number(2))/65535, buttons: mask)
+                    self.desktop.pointer(x: Double(number(0))/65535, y: Double(number(2))/65535, buttons: mask, modifiers: modifiers)
                     if click && !self.fromMac { self.checkFocus(hit, click: kind == 20 ? number(5) : 0) }
                     self.lastButton = mask
                 case 2:

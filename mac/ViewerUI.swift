@@ -20,7 +20,13 @@ final class ViewerController: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
     func show() {
-        if let window { window.makeKeyAndOrderFront(nil); return }
+        guard link.live else { return }
+        NSApp.activate()
+        if let window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
         let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: min(1300,screen.width*0.87),
             height: min(860,screen.height*0.87)), styleMask: [.titled,.resizable,.closable,.miniaturizable],
@@ -177,10 +183,14 @@ struct MacOptions: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("允许已配对的 Mac", systemImage: "desktopcomputer").font(.headline).foregroundStyle(accent)
             Text(host.viewerIP).monospacedDigit()
-            Toggle("发送和取回剪贴板文字及图片", isOn: flag(1))
+            Toggle("允许自动双向同步剪贴板", isOn: flag(8))
+            Toggle("允许手动发送和取回剪贴板", isOn: flag(1))
+            Text("记住这台 Mac 的剪贴板许可。两端开启后会互相覆盖新复制的文字和图片，包括其他应用的内容。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
             Toggle("双向传输文件", isOn: flag(2))
             Toggle("请求整台 Mac 的系统声音", isOn: flag(4))
-            Text("含其他应用和通知，不采集麦克风。仅免码连接可用，停止共享后权限关闭。")
+            Text("声音含其他应用和通知。以上权限只在免码连接时生效。文件和声音许可停止共享后关闭。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if host.macAccess & 2 != 0 {
                 Divider()
@@ -191,15 +201,25 @@ struct MacOptions: View {
 }
 
 private struct ExchangeTools: View {
+    @ObservedObject var link: ViewerLink
     @ObservedObject var exchange: MacExchange
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("剪贴板与文件").font(.headline).foregroundStyle(accent)
+            Toggle("自动双向同步剪贴板", isOn: Binding(get: { link.syncClipboard }, set: link.chooseClipboard))
+                .disabled(!link.syncClipboard && exchange.permissions & 8 == 0)
+            if exchange.permissions & 8 == 0 {
+                Text("同步未启用。两端需 0.7.3 以上，主机允许自动同步后免码连接。")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("记住此选择。连接期间会互相覆盖新复制的文字和图片，切到其他应用时也会同步。私密标记和文件会跳过，普通文字里的密码可能同步。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
             HStack {
                 Button("发送本机剪贴板") { exchange.push() }
                 Button("取回远程剪贴板") { exchange.pull() }
             }.disabled(exchange.permissions & 1 == 0 || exchange.busy)
-            Text("手动传送文字或图片，最大 8 MB。⌘C 和 ⌘V 在远程桌面内使用。")
+            Text("手动发送或取回文字和图片，最大 8 MB。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             FileTools(exchange: exchange)
@@ -207,7 +227,7 @@ private struct ExchangeTools: View {
                 Text("灰色项目需在主机「Mac 权限与文件」中允许，并使用免码连接。")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(18).frame(width: 325).preferredColorScheme(.dark)
+        }.padding(18).frame(width: 325).background(Color(red: 0.035,green: 0.082,blue: 0.098)).preferredColorScheme(.dark)
     }
 }
 
@@ -253,7 +273,7 @@ private struct ViewerSession: View {
         Button(title) { link.input([13,key,flags]) }
     }
     private func routing(_ mode: ViewerLink.KeyboardMode) -> Binding<Bool> {
-        Binding(get: { link.keyboardMode == mode }, set: { link.keyboardMode = $0 ? mode : .local })
+        Binding(get: { link.keyboardMode == mode }, set: { link.chooseKeyboard($0 ? mode : .local) })
     }
     private var tools: some View {
         HStack(spacing: 9) {
@@ -261,14 +281,14 @@ private struct ViewerSession: View {
                 Label(link.source.title, systemImage: "display").lineLimit(1).truncationMode(.middle)
             }.disabled(!link.modern).popover(isPresented: $selecting) { SourceChooser(link: link) }
             Spacer(minLength: 0)
-            Picker("输入法", selection: $link.remoteInput) {
+            Picker("输入法", selection: Binding(get: { link.remoteInput }, set: link.chooseInput)) {
                 Text("本机输入法").tag(false)
                 Text("远程输入法").tag(true)
             }.pickerStyle(.segmented).labelsHidden().frame(width: 184)
                 .help("本机输入法在这台 Mac 上选词，远程输入法在远程 Mac 上选词。切换后点一下远程画面。")
             Menu(link.keyboardMode == .full ? (link.keyboardEngaged ? "快捷键 · 接管中" : "快捷键 · 待点击") : "快捷键") {
                 if link.canSwitchApps {
-                    Section("本次连接") {
+                    Section("免码连接记住选择，点击画面生效") {
                         Toggle("全键盘接管", isOn: routing(.full))
                         if link.keyboardMode == .full {
                             Text("点画面接管，鼠标移出即暂停")
@@ -299,8 +319,8 @@ private struct ViewerSession: View {
                     shortcut("⌥ ⌘ Esc　强制退出窗口", 53, 3)
                 }
             }.fixedSize().disabled(!link.ready)
-            Button("传输") { sharing.toggle() }
-                .popover(isPresented: $sharing) { ExchangeTools(exchange: link.exchange) }
+            Button(link.syncClipboard && link.permissions & 8 != 0 ? "传输 · 同步中" : "传输") { sharing.toggle() }
+                .popover(isPresented: $sharing) { ExchangeTools(link: link, exchange: link.exchange) }
                 .disabled(!link.modern)
             Button { link.toggleSound() } label: {
                 Image(systemName: link.sound ? "speaker.wave.2.fill" : "speaker.slash")
