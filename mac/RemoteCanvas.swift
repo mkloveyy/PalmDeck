@@ -491,7 +491,8 @@ private final class MetalScreen {
                 DispatchQueue.main.async { self.failed?() }
                 return
             }
-            let image = ViewerFrame.metalImage(pixels)
+            // 直接按解码方向呈现。额外的垂直镜像会让 CAMetalLayer 中的桌面上下颠倒。
+            let image = CIImage(cvPixelBuffer: pixels)
             self.context.render(image, to: target.texture, commandBuffer: buffer, bounds: image.extent, colorSpace: self.color)
             target.addPresentedHandler { [weak self] drawable in
                 let time = drawable.presentedTime

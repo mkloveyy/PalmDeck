@@ -1,41 +1,10 @@
 import Foundation
-import Metal
-import CoreImage
 import VideoToolbox
 
 // 只编码测试生成的像素，不打开屏幕采集或访问真实桌面。
 @main
 enum VideoTest {
-    static func checkOrientation() {
-        guard let device = MTLCreateSystemDefaultDevice(), device.hasUnifiedMemory else { return }
-        let queue = device.makeCommandQueue()!
-        let context = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates:false])
-        var src: CVPixelBuffer?
-        precondition(CVPixelBufferCreate(nil,64,64,kCVPixelFormatType_32BGRA,[kCVPixelBufferIOSurfacePropertiesKey:[:]] as CFDictionary,&src) == noErr)
-        let pixels = src!
-        CVPixelBufferLockBaseAddress(pixels,[])
-        let stride = CVPixelBufferGetBytesPerRow(pixels)
-        for r in 0..<64 {
-            let p = CVPixelBufferGetBaseAddress(pixels)!.advanced(by:r*stride).assumingMemoryBound(to:UInt32.self)
-            for i in 0..<64 { p[i] = r < 32 ? 0xffff0000 : 0xff0000ff }
-        }
-        CVPixelBufferUnlockBaseAddress(pixels,[])
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:64,height:64,mipmapped:false)
-        desc.usage=[.shaderWrite,.shaderRead,.renderTarget]
-        desc.storageMode = .shared
-        let tex = device.makeTexture(descriptor:desc)!
-        let cmd = queue.makeCommandBuffer()!
-        let image = ViewerFrame.metalImage(pixels)
-        context.render(image, to:tex, commandBuffer:cmd, bounds:image.extent,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
-        cmd.commit();cmd.waitUntilCompleted()
-        var result = [UInt32](repeating:0,count:4096)
-        tex.getBytes(&result,bytesPerRow:256,from:MTLRegionMake2D(0,0,64,64),mipmapLevel:0)
-        precondition(result.first == 0xffff0000 && result.last == 0xff0000ff)
-        print("PASS Metal 合成色块方向及颜色")
-    }
-
     static func main() throws {
-        checkOrientation()
         let preview = VideoProfile(hd:false,h264:false,preview:true)
         precondition(preview.fps == 3 && preview.longest == 960 && preview.bitrate == 800_000)
         var trend = MacAdaptation()

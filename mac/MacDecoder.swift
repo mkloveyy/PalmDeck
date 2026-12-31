@@ -10,11 +10,6 @@ final class ViewerFrame {
     let width: Int, height: Int
     let decodedAt = CACurrentMediaTime()
 
-    // Core Image 原点在左下，Metal 纹理按从上到下排列。
-    static func metalImage(_ pixels: CVPixelBuffer) -> CIImage {
-        CIImage(cvPixelBuffer: pixels).oriented(.downMirrored)
-    }
-
     init(_ pixels: CVPixelBuffer) {
         self.pixels = pixels
         bitmap = nil
