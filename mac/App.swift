@@ -591,8 +591,10 @@ private struct UpdateView: View {
                 Button("检查更新") { updates.check() }.disabled(updates.busy)
             }
             Toggle("每天自动检查更新", isOn: $updates.automatic)
-            Text("检查时会连接 GitHub。只有确认安装后才会下载。").foregroundStyle(.secondary)
-            if !updates.status.isEmpty { Text(updates.status) }
+            Text("检查时只读取 GitHub 版本信息和校验清单。确认安装后才会下载安装包。").foregroundStyle(.secondary)
+            if !updates.status.isEmpty {
+                Text(updates.status).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             if let release = updates.available {
                 if let url = URL(string:"https://github.com/mkloveyy/PalmDeck/releases/tag/" + release.tag) {
                     Link("查看 \(release.version) 更新内容",destination:url)

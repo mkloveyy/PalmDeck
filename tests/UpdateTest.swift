@@ -8,7 +8,7 @@ struct UpdateTest {
     }
 
     @MainActor
-    static func main() throws {
+    static func main() async throws {
         let suite = "dev.palmdeck.updates-test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -46,6 +46,25 @@ struct UpdateTest {
         try next.verify(data, checksums: Data(line.utf8))
         reject { try next.verify(Data(), checksums: Data(line.utf8)) }
         reject { try next.verify(data, checksums: Data((line + line).utf8)) }
+
+        let page = URL(string: "https://github.com/mkloveyy/PalmDeck/releases/tag/v0.10.1")!
+        let tag = try MacRelease.releaseTag(page)
+        let manifest = Data(line.utf8)
+        let fallback = try MacRelease.fromChecksums(manifest, tag: tag, installed: current)
+        precondition(fallback?.version == version && fallback?.tag == "v0.10.1")
+        let unchanged = try MacRelease.fromChecksums(manifest, tag: tag, installed: version)
+        precondition(unchanged == nil)
+        for path in ["http://github.com/mkloveyy/PalmDeck/releases/tag/v0.10.1",
+                     "https://github.com/other/PalmDeck/releases/tag/v0.10.1",
+                     page.absoluteString + "-beta", page.absoluteString + "?redirect=1", page.absoluteString + "/other"] {
+            reject { _ = try MacRelease.releaseTag(URL(string: path)) }
+        }
+        for bad in ["",line+line,"not-a-digest  \(zipName)",line.replacingOccurrences(of:zipName,with:"../"+zipName),
+                    line.replacingOccurrences(of:version,with:"0.10.2"),line.replacingOccurrences(of:version,with:"-1.2.3")] {
+            reject { _ = try MacRelease.fromChecksums(Data(bad.utf8),tag:tag,installed:current) }
+        }
+        try await simulateChecks(api: release(), manifest: manifest, page: page)
+        print("PASS GitHub API、限流改走正式发布页、暂时错误仅重试一次、离线与证书异常、错误清单拦截")
 
         // 合成 ZIP 和目录只在 build 下创建，不触碰安装的应用或真实证书。
         let fm = FileManager.default
@@ -88,5 +107,56 @@ struct UpdateTest {
         try MacUpdates.swap(original, app)
         precondition(fm.fileExists(atPath: marker.path))
         print("PASS Mac 更新默认关闭、版本选择、下载来源、校验、解包、身份检查、原子替换和回滚")
+    }
+
+    @MainActor
+    private static func simulateChecks(api: Data, manifest: Data, page: URL) async throws {
+        func http(_ code: Int, _ headers: [String:String] = [:]) -> UpdateIssue {
+            UpdateIssue(http: HTTPURLResponse(url: URL(string: UpdateCheck.api)!, statusCode: code,
+                                             httpVersion: nil, headerFields: headers)!)
+        }
+        let limited = http(403, ["X-RateLimit-Remaining":"0"])
+        precondition(limited.message.contains("受限") && !limited.retry)
+        precondition(http(403).message.contains("拒绝") && !http(429).retry)
+        precondition(http(503).retry && !http(503,["Retry-After":"10"]).retry)
+        precondition(UpdateIssue.describe(URLError(.cannotFindHost)).message.contains("域名"))
+        typealias Reply = Result<Data,Error>
+        let sums = "https://github.com/mkloveyy/PalmDeck/releases/download/v0.10.1/SHA256SUMS"
+        let primary = UpdateCheck.api, latest = UpdateCheck.latest
+        func run(_ replies: [(String, Reply)], failure: [String] = [], retry: Bool = false) async throws {
+            var requests = [String](), progress = [String]()
+            do {
+                let result = try await UpdateCheck.run(installed: "0.9.9", fetch: { url in
+                    precondition(requests.count < replies.count)
+                    let expected = replies[requests.count]
+                    precondition(expected.0 == url)
+                    requests.append(url)
+                    return (try expected.1.get(), url == latest ? page : URL(string: url))
+                }, progress: { progress.append($0) })
+                precondition(failure.isEmpty && result.release?.version == "0.10.0" && result.release?.tag == "v0.10.1")
+                precondition(result.note.contains("发布页") == requests.contains(latest))
+            } catch {
+                let text = UpdateIssue.describe(error).message
+                precondition(!failure.isEmpty && failure.allSatisfy { text.contains($0) }, text)
+            }
+            precondition(requests.count == replies.count)
+            precondition(progress.filter { $0.contains("1 秒后重试") }.count == (retry ? 1 : 0))
+        }
+        let ok: (String, Reply) = (primary,.success(api))
+        let redirect: (String, Reply) = (latest,.success(Data()))
+        let list: (String, Reply) = (sums,.success(manifest))
+        let timeout: (String, Reply) = (primary,.failure(URLError(.timedOut)))
+        try await run([ok])
+        try await run([timeout,ok],retry:true)
+        try await run([timeout,timeout,redirect,(sums,.failure(URLError(.networkConnectionLost)))],
+                      failure:["超时","发布页","中断"],retry:true)
+        try await run([(primary,.failure(limited)),redirect,list])
+        try await run([(primary,.failure(http(429))),redirect,(sums,.failure(http(503))),list],retry:true)
+        try await run([(primary,.success(Data("<html>".utf8))),redirect,list])
+        try await run([(primary,.failure(http(403))),(latest,.failure(http(404)))],failure:["403","404"])
+        try await run([(primary,.failure(URLError(.notConnectedToInternet)))],failure:["离线"])
+        try await run([(primary,.failure(URLError(.serverCertificateUntrusted)))],failure:["HTTPS"])
+        try await run([(primary,.failure(limited)),redirect,(sums,.success(Data()))],failure:["受限","正式版"])
+        try await run([(primary,.failure(http(407)))],failure:["代理","407"])
     }
 }

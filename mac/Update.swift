@@ -4,7 +4,7 @@ import CryptoKit
 import Security
 
 enum UpdateError: String, LocalizedError {
-    case source = "无法检查更新，请稍后重试或查看发布页。"
+    case source = "正式版信息不完整或版本号无效，请查看发布页。"
     case archive = "安装包或校验文件不符合要求，已停止更新。"
     case signing = "应用身份或版本不匹配，请前往发布页核对安装包。"
     case manual = "无法自动安装，请从发布页下载并手动更新。"
@@ -27,24 +27,48 @@ struct MacRelease {
 
     // 例如 v0.4.2 只更新 Android，随附的 Mac 包仍是 0.4.1。
     static func latest(_ data: Data, installed: String) throws -> Self? {
-        func numbers(_ text: String) throws -> [Int] {
-            let parts = text.components(separatedBy: ".").compactMap(Int.init)
-            guard parts.count == 3, parts.allSatisfy({ $0 >= 0 }),
-                  parts.map(String.init).joined(separator: ".") == text else { throw UpdateError.source }
-            return parts
-        }
         let release = try JSONDecoder().decode(Release.self, from: data)
         let names = release.assets.map(\.name)
+        guard !release.draft, !release.prerelease, names.contains("SHA256SUMS") else { throw UpdateError.source }
+        return try candidate(tag: release.tag_name, names: names, installed: installed)
+    }
+
+    private static func numbers(_ text: String) throws -> [Int] {
+        let parts = text.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 3, parts.allSatisfy({ $0 >= 0 }),
+              parts.map(String.init).joined(separator: ".") == text else { throw UpdateError.source }
+        return parts
+    }
+
+    private static func candidate(tag: String, names: [String], installed: String) throws -> Self? {
         let prefix = "PalmDeck-", suffix = "-macOS-universal.zip"
         let zips = names.filter { $0.hasPrefix(prefix) && $0.hasSuffix(suffix) }
-        guard !release.draft, !release.prerelease, release.tag_name.first == "v",
-              names.contains("SHA256SUMS"), zips.count == 1 else { throw UpdateError.source }
+        guard tag.first == "v", zips.count == 1 else { throw UpdateError.source }
         let version = String(zips[0].dropFirst(prefix.count).dropLast(suffix.count))
         let candidate = try numbers(version)
-        let published = try numbers(String(release.tag_name.dropFirst()))
+        let published = try numbers(String(tag.dropFirst()))
         guard !published.lexicographicallyPrecedes(candidate) else { throw UpdateError.source }
         guard try numbers(installed).lexicographicallyPrecedes(candidate) else { return nil }
-        return Self(tag: release.tag_name, version: version)
+        return Self(tag: tag, version: version)
+    }
+
+    // 只接受本仓库 latest 指向的正式标签。固定标签后再取清单，避免发布切换时混用两版。
+    static func releaseTag(_ url: URL?) throws -> String {
+        let prefix = "https://github.com/mkloveyy/PalmDeck/releases/tag/v"
+        guard let path = url?.absoluteString, path.hasPrefix(prefix) else { throw UpdateError.source }
+        let version = String(path.dropFirst(prefix.count))
+        _ = try numbers(version)
+        return "v" + version
+    }
+
+    static func fromChecksums(_ data: Data, tag: String, installed: String) throws -> Self? {
+        guard let text = String(data: data, encoding: .utf8) else { throw UpdateError.archive }
+        let names = try text.split(whereSeparator: \.isNewline).map { line -> String in
+            guard line.count > 66, line.prefix(64).allSatisfy({ $0.isASCII && $0.isHexDigit }),
+                  line.dropFirst(64).hasPrefix("  ") else { throw UpdateError.archive }
+            return String(line.dropFirst(66))
+        }
+        return try candidate(tag: tag, names: names, installed: installed)
     }
 
     func verify(_ data: Data, checksums: Data) throws {
@@ -143,6 +167,96 @@ struct MacRelease {
     }
 }
 
+struct UpdateIssue: LocalizedError {
+    let message: String
+    let retry: Bool
+    let fallback: Bool
+    var errorDescription: String? { message }
+
+    init(_ message: String, retry: Bool = false, fallback: Bool = true) {
+        self.message = message
+        self.retry = retry
+        self.fallback = fallback
+    }
+
+    init(http response: HTTPURLResponse) {
+        let code = response.statusCode
+        let delayed = response.value(forHTTPHeaderField: "Retry-After") != nil
+        if code == 429 || (code == 403 && (delayed || response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0")) {
+            self.init("请求受限（HTTP \(code)）")
+        } else if code == 407 {
+            self.init("代理需要认证（HTTP 407）", fallback: false)
+        } else if (300...399).contains(code) {
+            self.init("更新地址跳转未通过检查", fallback: false)
+        } else {
+            self.init("\(code == 403 ? "拒绝访问" : "返回错误")（HTTP \(code)）",
+                      retry: !delayed && [408,500,502,503,504].contains(code))
+        }
+    }
+
+    static func describe(_ error: Error) -> Self {
+        if let issue = error as? Self { return issue }
+        if let url = error as? URLError {
+            switch url.code {
+            case .timedOut: return Self("连接超时", retry: true)
+            case .cannotFindHost, .dnsLookupFailed: return Self("域名解析失败", retry: true)
+            case .cannotConnectToHost: return Self("无法连接服务器", retry: true)
+            case .networkConnectionLost: return Self("网络连接中断", retry: true)
+            case .notConnectedToInternet: return Self("网络离线，请联网后重试", fallback: false)
+            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+                return Self("无法建立可信的 HTTPS 连接", fallback: false)
+            default: return Self("网络错误（\(url.errorCode)）", fallback: false)
+            }
+        }
+        if error is DecodingError { return Self("返回的版本信息无法解析") }
+        if let e = error as? UpdateError {
+            return Self(e == .archive ? "更新清单格式或大小异常" : e.rawValue, fallback: false)
+        }
+        return Self("检查中止，请查看发布页", fallback: false)
+    }
+}
+
+enum UpdateCheck {
+    static let api = "https://api.github.com/repos/mkloveyy/PalmDeck/releases/latest"
+    static let latest = "https://github.com/mkloveyy/PalmDeck/releases/latest"
+
+    @MainActor
+    static func run(installed: String,
+                    fetch: (String) async throws -> (Data, URL?) = UpdateDownload.metadata,
+                    progress: (String) -> Void) async throws -> (release: MacRelease?, note: String) {
+        // 每次检查共用一次重试机会。限流直接换入口，离线或证书异常立即停止。
+        var retried = false
+        func load(_ path: String) async throws -> (Data, URL?) {
+            do { return try await fetch(path) }
+            catch {
+                let issue = UpdateIssue.describe(error)
+                guard issue.retry && !retried else { throw issue }
+                retried = true
+                progress("\(issue.message)，1 秒后重试…")
+                try await Task.sleep(for: .seconds(1))
+                return try await fetch(path)
+            }
+        }
+        do {
+            let data = try await load(api).0
+            return (try MacRelease.latest(data, installed: installed), "")
+        } catch {
+            let primary = UpdateIssue.describe(error)
+            guard primary.fallback else { throw primary }
+            progress("GitHub API \(primary.message)，正在核对发布页…")
+            do {
+                let tag = try MacRelease.releaseTag(await load(latest).1)
+                let sums = try await load("https://github.com/mkloveyy/PalmDeck/releases/download/\(tag)/SHA256SUMS").0
+                let result = try MacRelease.fromChecksums(sums, tag: tag, installed: installed)
+                return (result, "GitHub API \(primary.message)，已通过发布页核对。")
+            } catch {
+                throw UpdateIssue("GitHub API \(primary.message)\n发布页检查失败，\(UpdateIssue.describe(error).message)")
+            }
+        }
+    }
+}
+
 final class UpdateDownload: NSObject, URLSessionTaskDelegate {
     static func allowed(_ url: URL?) -> Bool {
         guard let url, url.scheme == "https", let host = url.host, url.user == nil, url.password == nil,
@@ -156,30 +270,41 @@ final class UpdateDownload: NSObject, URLSessionTaskDelegate {
     }
 
     static func get(_ path: String, limit: Int) async throws -> Data {
+        try await request(path, limit: limit, checking: false).0
+    }
+
+    static func metadata(_ path: String) async throws -> (Data, URL?) {
+        try await request(path, limit: path == UpdateCheck.api ? 1 << 20 : 65536, checking: true)
+    }
+
+    private static func request(_ path: String, limit: Int, checking: Bool) async throws -> (Data, URL?) {
         guard let url = URL(string: path), allowed(url) else { throw UpdateError.source }
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
-        config.timeoutIntervalForResource = 90
+        config.timeoutIntervalForResource = checking ? 8 : 90
         let session = URLSession(configuration: config, delegate: UpdateDownload(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url)
+        if path == UpdateCheck.latest { request.httpMethod = "HEAD" }
         request.setValue("PalmDeck", forHTTPHeaderField: "User-Agent")
         let (bytes, response) = try await session.bytes(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, allowed(response.url),
-              response.expectedContentLength <= limit else { throw UpdateError.source }
+        guard let http = response as? HTTPURLResponse, allowed(http.url) else { throw UpdateError.source }
+        guard http.statusCode == 200 else { throw UpdateIssue(http: http) }
+        if request.httpMethod == "HEAD" { return (Data(), http.url) }
+        guard response.expectedContentLength <= limit else { throw UpdateError.archive }
         var data = Data()
         for try await byte in bytes {
             guard data.count < limit else { throw UpdateError.archive }
             data.append(byte)
         }
-        return data
+        return (data, http.url)
     }
 }
 
 @MainActor
 final class MacUpdates: ObservableObject {
-    static let releases = URL(string: "https://github.com/mkloveyy/PalmDeck/releases/latest")!
+    static let releases = URL(string: UpdateCheck.latest)!
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     @Published private(set) var available: MacRelease?
     @Published private(set) var status = ""
@@ -215,13 +340,13 @@ final class MacUpdates: ObservableObject {
         Task {
             defer { busy = false }
             do {
-                let api = "https://api.github.com/repos/mkloveyy/PalmDeck/releases/latest"
-                let data = try await UpdateDownload.get(api, limit: 1 << 20)
-                available = try MacRelease.latest(data, installed: version)
+                let result = try await UpdateCheck.run(installed: version) { status = $0 }
+                available = result.release
                 status = available.map { "可更新至 Mac \($0.version)" } ?? "已是最新 Mac 版本"
+                if !result.note.isEmpty { status += "\n" + result.note }
             } catch {
                 available = nil
-                status = UpdateError.source.rawValue
+                status = UpdateIssue.describe(error).message
             }
         }
     }
@@ -260,7 +385,9 @@ final class MacUpdates: ObservableObject {
                 cleanup = false
                 NSApplication.shared.terminate(nil)
             } catch {
-                status = (error as? UpdateError ?? .manual).rawValue
+                if error is URLError || error is UpdateIssue {
+                    status = "下载失败，" + UpdateIssue.describe(error).message
+                } else { status = (error as? UpdateError ?? .manual).rawValue }
             }
         }
     }
