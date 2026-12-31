@@ -77,6 +77,7 @@ You can still connect to a 0.4.x device using JPEG. Keep your existing signing k
 | Momentum scrolling | Flick with two fingers and lift them to keep scrolling. Tap the trackpad to stop without clicking. |
 | Keyboard | Tap a supported text field again to reopen the keyboard, even if it still has focus. Clicking a recognized Send button on the Mac dismisses the phone keyboard. Use the keyboard icon for password fields or apps that don't expose their controls to macOS Accessibility. |
 | Update checks | On a disconnected phone tap **检查更新**. On the Mac viewer (1.0.0 or later), choose **连接另一台 Mac → 检查更新**. Older versions use **共享此 Mac → 更新 → 检查更新**. Disconnect before installing. Daily checks are off by default on both devices. Downloads and installation require confirmation. Stop sharing before installing on the Mac, then start sharing again after PalmDeck restarts. |
+| Update check failures | Starting with Mac 1.1.1, a check retries a transient network failure once after one second. If the GitHub API is unavailable or rate-limited, PalmDeck checks this repository’s latest release page and its version-specific SHA256SUMS file. Checks never download the installer. You can select and copy error messages. |
 
 ## Upgrading to the published release
 
