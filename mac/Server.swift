@@ -192,6 +192,12 @@ final class Server {
 
 private final class PeerSession {
     weak var other: PeerSession?
+    private var lastInput = -Double.infinity
+
+    private func interacted() {
+        lastInput = ProcessInfo.processInfo.systemUptime
+        desktop.resumeInteraction()
+    }
     var changed: ((Bool) -> Void)?
     var blocked: Bool { attempts >= 5 }
     let desktop = Desktop()
@@ -330,6 +336,7 @@ private final class PeerSession {
             pacer = MacPacer(client, mbps: settings.mbps) { [weak self, weak client] in
                 if let self, let client, self.client === client { self.disconnect() }
             }
+            pacer?.writable = { [weak self] in self?.desktop.drain() }
         }
         frameWindow = MacFrameWindow()
         pacer?.mbps = settings.mbps
@@ -399,9 +406,15 @@ private final class PeerSession {
     init(defaults: UserDefaults, fromMac: Bool) {
         self.fromMac = fromMac
         self.defaults = defaults
-        desktop.canPrepareFrame = { [weak self] in
-            guard let self, let pacer = self.pacer, !self.sentFrames.isEmpty else { return true }
-            return pacer.remaining <= pacer.mbps * 5000
+        desktop.prepareLimit = { [weak self] in
+            guard let self, let pacer = self.pacer else { return 2 }
+            return self.frameWindow.prepareLimit(queued: pacer.remaining, mbps: pacer.mbps)
+        }
+        desktop.idleViewer = { [weak self] in
+            guard let self, let other = self.other, self.sentCodec != nil, other.active,
+                  other.video, other.sentCodec != nil, !other.sourceLost, !other.waitingForSource else { return false }
+            let now = ProcessInfo.processInfo.systemUptime
+            return now - self.lastInput >= 3 && now - other.lastInput < 5
         }
         desktop.onCapture = { [weak self] age, now, moving in
             guard let self else { return }
@@ -413,7 +426,10 @@ private final class PeerSession {
             guard let self else { return }
             self.meter.encoded += 1
             self.meter.encodingTime += duration
-            if self.h264 { self.adaptiveMac?.recordEncode(duration) }
+            if self.h264, let cfg = self.desktop.macStream {
+                self.frameWindow.encoded(seconds: duration, fps: cfg.fps)
+                self.adaptiveMac?.recordEncode(duration)
+            }
         }
         if !fromMac, let der = defaults.data(forKey: trustKey) {
             phoneKey = try? P256.Signing.PublicKey(derRepresentation: der)
@@ -586,7 +602,8 @@ private final class PeerSession {
                         self.desktop.acknowledgeFrame(elapsed: elapsed)
                         if !self.switching, self.frameGate == .open,
                            let settings = self.adaptiveMac?.sample(elapsed: elapsed, bytes: sent.bytes,
-                                                                   queued: self.pacer?.remaining ?? 0) {
+                                                                   queued: self.pacer?.remaining ?? 0,
+                                                                   parallelism: self.frameWindow.parallelism) {
                             self.apply(settings)
                         }
                     }
@@ -632,18 +649,23 @@ private final class PeerSession {
                     guard mask <= 2, modifiers <= 15, modifiers == 0 || (self.fromMac && self.modern) else { self.disconnect(); return }
                     let click = self.lastButton == 1 && mask == 0
                     let hit = click && !self.fromMac && self.features && self.video ? self.desktop.editorHit() : nil
+                    self.interacted()
                     self.desktop.pointer(x: Double(number(0))/65535, y: Double(number(2))/65535, buttons: mask, modifiers: modifiers)
                     if click && !self.fromMac { self.checkFocus(hit, click: kind == 20 ? number(5) : 0) }
                     self.lastButton = mask
                 case 2:
                     guard self.canInput else { break }
+                    self.interacted()
                     self.lastScroll = ProcessInfo.processInfo.systemUptime
                     self.desktop.scroll(dx: Int(Int16(truncatingIfNeeded: number(0))), dy: Int(Int16(truncatingIfNeeded: number(2))))
                 case 3:
                     let size = number(0)
                     guard (1...8192).contains(size) else { self.disconnect(); return }
                     self.read(size) { value in
-                        if self.canInput, let text = String(bytes: value, encoding: .utf8) { self.desktop.text(text) }
+                        if self.canInput, let text = String(bytes: value, encoding: .utf8) {
+                            self.interacted()
+                            self.desktop.text(text)
+                        }
                         self.next()
                     }
                     return
@@ -669,7 +691,10 @@ private final class PeerSession {
                         // 普通帧 ACK 只表示已收包，此回执来自手机实际渲染首帧的回调。
                         self.videoLog.notice("Phone displayed H.264")
                     }
-                    else if self.canInput && [36,48,51,53,123,124,125,126].contains(body[0]) { self.desktop.key(Int(body[0])) }
+                    else if self.canInput && [36,48,51,53,123,124,125,126].contains(body[0]) {
+                        self.interacted()
+                        self.desktop.key(Int(body[0]))
+                    }
                 case 5:
                     // 只应答明确请求回执的停流消息，避免握手期间旧消息抵消新回执。
                     let confirmStop = body[0] == 3 && self.features
@@ -691,9 +716,11 @@ private final class PeerSession {
                     if self.modern && body[0] == 55 {
                         let action = body[1]
                         if action == 0 || action == 8 || (self.canInput && self.lastButton == 0) {
+                            self.interacted()
                             self.desktop.switchApplication(action)
                         }
                     } else if self.canInput && body[0] < 128 && body[1] <= 15 {
+                        self.interacted()
                         self.desktop.shortcut(key: body[0], flags: body[1])
                     }
                 case 14: self.setSound(body[0] == 1)
@@ -900,7 +927,7 @@ private final class PeerSession {
             guard let self, let c, self.client === c, self.video, self.h264, !self.switching,
                   !self.waitingForSource, !self.sourceLost,
                   self.frameWindow.canSend(outstanding: self.sentFrames.count,
-                                           queued: self.pacer?.remaining ?? 0, mbps: self.pacer?.mbps ?? 0),
+                                           queued: self.pacer?.remaining ?? 0, mbps: self.pacer?.mbps ?? 0, bytes: au.count),
                   (1...6 * 1024 * 1024).contains(au.count) else { return false }
             self.latest = nil
             self.sendFrame(au, header: [20] + bytes(w) + bytes(h) + [key ? 1 : 0], size: "\(w)×\(h)")
@@ -966,6 +993,7 @@ private final class PeerSession {
         guard !switching else { return }
         guard video != enabled else { return }
         video = enabled
+        if !enabled { other?.desktop.resumeInteraction() }
         meter = StreamMeter()
         sentCodec = nil
         if !enabled {
@@ -1029,6 +1057,8 @@ private final class PeerSession {
         focusCheck = nil
         lastFocus = false
         active = false
+        lastInput = -.infinity
+        other?.desktop.resumeInteraction()
         sound?.stop()
         sound = nil
         soundPackets = 0
@@ -1072,6 +1102,7 @@ private final class PeerSession {
 final class MacPacer {
     private let connection: NWConnection
     private let failed: () -> Void
+    var writable: (() -> Void)?
     var mbps: Int
     private var pending: [(Data, (() -> Void)?)] = []
     private var offset = 0
@@ -1102,7 +1133,9 @@ final class MacPacer {
         let n = min(data.count - offset, mbps * 1250)
         deadline = max(now - 0.002, deadline) + Double(n) / Double(mbps * 125000)
         let slice = data.subdata(in: offset..<(offset + n))
+        let blocked = remaining > MacFrameWindow.queueThreshold(mbps)
         offset += n
+        let resume = blocked && remaining <= MacFrameWindow.queueThreshold(mbps)
         connection.send(content: slice, completion: .contentProcessed { [weak self] err in
             guard let self else { return }
             if err != nil { self.failed(); return }
@@ -1113,6 +1146,8 @@ final class MacPacer {
                 done?()
             }
             self.pump()
+            // 等分片写完再唤醒，避免为等 ACK 多停一个往返。
+            if resume || self.pending.isEmpty { self.writable?() }
         })
     }
 }

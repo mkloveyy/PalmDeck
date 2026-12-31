@@ -171,14 +171,21 @@ import VideoToolbox
         precondition(metrics[1].queued == nil && metrics[1].dimensions == "480×360")
         print("PASS 实时统计按时间计算、空闲清零、H.264/JPEG 尺寸和双端隔离")
         precondition(host.macConnected && link.live)
+        let phoneDesktop = host.desktops[0]
+        precondition(desktop.idleViewer?() == false && phoneDesktop.idleViewer?() == false)
         mobile.send(content:Data([1,0,0,0,0,1]),completion:.idempotent)
         wait("手机按住鼠标") { events.contains("pointer 0 0 1") }
         link.send([4,36])
         link.send(MacStream(4,20,2560)!.packet)
         wait("Mac 继续切档") { link.applied?.mbps == 4 }
         precondition(!events.contains("key 36"))
+        precondition(desktop.idleViewer?() == true && phoneDesktop.idleViewer?() == false)
         mobile.send(content:Data([1,0,0,0,0,0]),completion:.idempotent)
         wait("手机放开鼠标") { events.contains("pointer 0 0 0") }
+        link.send([2,0,0,0,7])
+        wait("Mac 操作立即恢复") { desktop.idleViewer?() == false }
+        precondition(phoneDesktop.idleViewer?() == false)
+        print("PASS 手机操作时仅闲置 Mac 降帧，拖动互斥，Mac 恢复输入后双端恢复")
         // 让 SwiftUI 同步工具栏设置。窗口保持离屏，不接管测试机的系统快捷键。
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:600,height:500),
                               styleMask:.borderless,backing:.buffered,defer:false)
@@ -348,8 +355,10 @@ import VideoToolbox
         link.send([4,48])
         wait("Mac 继续控制") { events.contains("key 48") }
         let second = phoneConnect()
+        wait("Mac 操作时闲置手机让路") { phoneDesktop.idleViewer?() == true }
         link.close()
         wait("释放") { !host.macConnected }
+        precondition(phoneDesktop.idleViewer?() == false)
         precondition(host.takeStreamStats().map(\.device) == ["手机"])
         precondition(host.curtainAvailable, "已配对手机单独出画")
         precondition(link.keyboardMode == .local)

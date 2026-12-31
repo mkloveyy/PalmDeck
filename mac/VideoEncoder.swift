@@ -301,20 +301,20 @@ struct MacAdaptation {
         return current
     }
 
-    // 两帧并行，不能用单帧延迟直接推断吞吐量。只在持续超出两个帧周期后降档。
+    // 按实际并行度估算吞吐量。只在持续超出两个帧周期后降档。
     mutating func recordEncode(_ seconds: Double) {
         guard seconds > 0, seconds.isFinite else { return }
         encodeSum += min(seconds, 0.25)
         count += 1
     }
 
-    private mutating func adjustEncoder(now: Double) {
+    private mutating func adjustEncoder(now: Double, parallelism: Int) {
         guard count >= 24 else { return }
         let mean = encodeSum / Double(count)
         count = 0
         encodeSum = 0
         guard now - adjusted >= 3 else { return }
-        if mean * Double(current.fps) > 2.05,
+        if mean * Double(current.fps) > Double(parallelism) + 0.05,
            let lower = compute.indices.first(where: {
                $0 > index && target($0) != current
            }) {
@@ -351,7 +351,7 @@ struct MacAdaptation {
         state = VideoAdaptation(level: levels.count - 1)
     }
 
-    mutating func sample(elapsed: Double, bytes: Int, queued: Int,
+    mutating func sample(elapsed: Double, bytes: Int, queued: Int, parallelism: Int = 2,
                          now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> MacStream? {
         let perSecond = Double(current.mbps * 125000)
         let delay = max(0.001, elapsed - Double(bytes) / perSecond, Double(queued) / perSecond)
@@ -369,7 +369,7 @@ struct MacAdaptation {
         if state.acknowledge(delay, ceiling: steps.count - 1, congested: congested, now: now) {
             encodeSum = 0
             count = 0
-        } else { adjustEncoder(now: now) }
+        } else { adjustEncoder(now: now, parallelism: parallelism) }
         return before == current ? nil : current
     }
 }
@@ -377,14 +377,42 @@ struct MacAdaptation {
 // 解码确认包括网络往返和控制端处理。60 fps 下略超 50 ms 仍可从第三帧获益。
 // 只在队列清空且确认稳定时扩窗，积压或长延迟立即恢复两帧。
 struct MacFrameWindow {
+    // 编码并行度与等待网络确认的帧数分别控制。只在高帧率且持续接近双帧预算时扩容。
+    private var pressure = 0
+    private(set) var parallelism = 2
+
+    mutating func encoded(seconds: Double, fps: Int) {
+        let periods = seconds * Double(fps)
+        if fps < 45 || periods < 1.35 || periods >= 3 {
+            pressure = 0
+            parallelism = 2
+        } else if periods >= 1.65 {
+            pressure = min(8, pressure + 1)
+            if pressure == 8 { parallelism = 3 }
+        }
+    }
+
+    static func queueThreshold(_ mbps: Int) -> Int { mbps * 2500 }
+
+    func prepareLimit(queued: Int, mbps: Int) -> Int {
+        // 大帧还需超过 20 ms 才能发完时，只保留最新采集帧。
+        if queued > Self.queueThreshold(mbps) { return 0 }
+        return queued > 0 ? 1 : parallelism
+    }
+
     private var healthy = 0
     var limit: Int { healthy >= 12 ? 4 : (healthy >= 4 ? 3 : 2) }
 
-    // 已排队数据超过约 40 ms 的发送量时，暂缓下一帧。首帧必须能独立启动。
-    func canSend(outstanding: Int, queued: Int, mbps: Int) -> Bool {
-        outstanding == 0 || (outstanding < limit && queued <= mbps * 5000)
+    // 大帧单独发送，避免和前一帧堆叠。队列清空后不能因单帧超预算而饿死。
+    func canSend(outstanding: Int, queued: Int, mbps: Int, bytes: Int) -> Bool {
+        guard outstanding < limit else { return false }
+        return queued == 0 || (queued <= Self.queueThreshold(mbps) && queued + bytes <= mbps * 5000)
     }
     mutating func observe(fps: Int, elapsed: Double, queued: Int) {
+        if elapsed >= 0.080 || queued > 0 {
+            pressure = 0
+            parallelism = 2
+        }
         let frames = elapsed * Double(fps)
         guard fps >= 45, queued == 0, elapsed < 0.080, frames >= 1.7 else {
             healthy = 0
@@ -396,7 +424,7 @@ struct MacFrameWindow {
     }
 }
 
-// 仅 Mac 使用。encode / 回调都在 frames 上，Desktop 负责限制总共两个在途或待发送帧。
+// 仅 Mac 使用。encode / 回调都在 frames 上，Desktop 按当前预算限制在途或待发送帧。
 final class MacPipeline {
     private let queue: DispatchQueue
     private let profile: VideoProfile
