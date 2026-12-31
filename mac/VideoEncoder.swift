@@ -128,12 +128,31 @@ final class VideoEncoder {
     private var first = true
     private let hevc: Bool
 
-    init?(width: Int, height: Int, profile: VideoProfile, lowDelay: Bool = true) {
+    enum Mode {
+        case sustained, realtime, baseline
+
+        // 高分辨率持续编码时，实时提示可能让硬编回调在数秒后变慢。
+        // 只在 Mac 60 fps 流尝试，仍要求硬件编码、按序输出并由发送端限速。
+        static func preferred(profile: VideoProfile, width: Int) -> Mode {
+            profile.macVideo && profile.fps == 60 && width > 2560 ? .sustained : .realtime
+        }
+
+        var fallback: Mode? {
+            switch self {
+            case .sustained: return .realtime
+            case .realtime: return .baseline
+            case .baseline: return nil
+            }
+        }
+    }
+
+    init?(width: Int, height: Int, profile: VideoProfile, mode: Mode = .realtime) {
         guard profile.h264, MacStream.validSize(width, height, limit: Int(profile.longest)),
               width.isMultiple(of: 2), height.isMultiple(of: 2) else { return nil }
         var encoder: VTCompressionSession?
         var spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
         // 原生高帧率由发送器逐片限速，避免两层短窗口同时丢帧。
+        let lowDelay = mode != .baseline
         hevc = profile.hevc && lowDelay
         let constrained = lowDelay && !hevc && !(profile.macVideo && profile.fps >= 45 && width > 2560)
         if constrained { spec[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
@@ -143,7 +162,7 @@ final class VideoEncoder {
                                          outputCallback: nil, refcon: nil, compressionSessionOut: &encoder) == noErr,
               let encoder else { return nil }
         let options: [CFString: Any] = [
-            kVTCompressionPropertyKey_RealTime: true,
+            kVTCompressionPropertyKey_RealTime: mode != .sustained,
             kVTCompressionPropertyKey_ProfileLevel: hevc ? kVTProfileLevel_HEVC_Main_AutoLevel :
                 lowDelay ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_H264_Baseline_AutoLevel,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
@@ -458,7 +477,7 @@ final class MacPipeline {
     private var outstanding = 0
     private var dropped = 0
     private var broken = false
-    private var fallback = false
+    private var mode: VideoEncoder.Mode?
     private var flushWork: DispatchWorkItem?
 
     init(queue: DispatchQueue, profile: VideoProfile) {
@@ -469,15 +488,13 @@ final class MacPipeline {
     func encode(_ pixels: CVPixelBuffer, done: @escaping (VideoEncoder.Result) -> Void) {
         guard !broken else { done(.dropped); return }
         if encoder == nil {
-            encoder = VideoEncoder(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels),
-                                   profile: profile, lowDelay: !fallback)
+            let width = CVPixelBufferGetWidth(pixels)
+            let selected = mode ?? .preferred(profile: profile, width: width)
+            mode = selected
+            encoder = VideoEncoder(width: width, height: CVPixelBufferGetHeight(pixels),
+                                   profile: profile, mode: selected)
         }
-        guard let active = encoder else {
-            if fallback { done(.failed); return }
-            fallback = true
-            encode(pixels, done: done)
-            return
-        }
+        guard let active = encoder else { retry(pixels, done: done); return }
         outstanding += 1
         active.submit(pixels, queue: queue) { [weak self] result in
             guard let self else { return }
@@ -497,12 +514,18 @@ final class MacPipeline {
                 self.broken = true
                 guard self.outstanding == 0 else { done(.dropped); return }
                 self.broken = false
-                self.encoder = nil
-                if self.fallback { done(.failed) }
-                else { self.fallback = true; self.encode(pixels, done: done) }
+                self.retry(pixels, done: done)
             }
         }
         armFlush()
+    }
+
+    private func retry(_ pixels: CVPixelBuffer, done: @escaping (VideoEncoder.Result) -> Void) {
+        encoder = nil
+        guard let next = mode?.fallback else { done(.failed); return }
+        mode = next
+        dropped = 0
+        encode(pixels, done: done)
     }
 
     private func armFlush() {

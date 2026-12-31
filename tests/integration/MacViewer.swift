@@ -59,7 +59,7 @@ import VideoToolbox
         var hevcPacket: Data?
         let profile = VideoProfile(hd:false,h264:true,mac:.office)
         if let encoder = VideoEncoder(width:640,height:360,profile:profile) ??
-            VideoEncoder(width:640,height:360,profile:profile,lowDelay:false) {
+            VideoEncoder(width:640,height:360,profile:profile,mode:.baseline) {
             var buffer: CVPixelBuffer?
             let props = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
             precondition(CVPixelBufferCreate(nil,640,360,kCVPixelFormatType_32BGRA,props,&buffer) == noErr)

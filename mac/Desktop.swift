@@ -660,7 +660,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
                 // 瞬时丢帧后重建一次，从 IDR 开始新的预测链。
                 current.encoder = nil
                 current.encoder = VideoEncoder(width: config.width, height: config.height, profile: current.profile,
-                                               lowDelay: false)
+                                               mode: .baseline)
                 encoded = current.encoder?.encode(pixels)
             }
             let jpeg = encoded == nil ? self.jpeg(CIImage(cvPixelBuffer: pixels), profile: current.profile) : nil
