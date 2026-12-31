@@ -22,7 +22,7 @@ import VideoToolbox
         CVPixelBufferUnlockBaseAddress(pixels,[])
         let profile = VideoProfile(hd:true,h264:true,mac:.office)
         let encoder = VideoEncoder(width:w,height:h,profile:profile)
-            ?? VideoEncoder(width:w,height:h,profile:profile,lowDelay:false)!
+            ?? VideoEncoder(width:w,height:h,profile:profile,mode:.baseline)!
         let packet = encoder.encode(pixels)!
         let decoded = MacDecoder().decodePixels(packet.data,width:w,height:h,limit:2560)!
         let panel = NSPanel(contentRect:NSRect(x:80,y:80,width:w,height:h),
