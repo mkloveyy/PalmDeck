@@ -123,6 +123,36 @@ enum VideoTest {
         precondition(pipeline.parallelism == 2)
         for _ in 0..<10 { pipeline.encoded(seconds:0.060,fps:30) }
         precondition(pipeline.parallelism == 2)
+        // 原生屏 60 fps：连续及时确认后才试第三帧。区分预编门槛和真实发送门槛。
+        var large = MacFrameWindow(native60:true)
+        func steady(_ n: Int, _ seconds: Double) {
+            for _ in 0..<n {
+                large.observe(fps:60,elapsed:0.038,queued:0,mbps:12)
+                large.encoded(seconds:seconds,fps:60)
+            }
+        }
+        steady(14,0.062)
+        precondition(large.parallelism == 2)
+        steady(1,0.062)
+        precondition(large.parallelism == 3)
+        steady(16,0.078)
+        precondition(large.parallelism == 3 && large.prepareLimit(queued:0,mbps:12) == 3)
+        precondition(large.prepareLimit(queued:60001,mbps:12) == 0)
+        precondition(large.prepareLimit(queued:60000,mbps:12) == 1)
+        precondition(!large.canSend(outstanding:1,queued:30001,mbps:12,bytes:500))
+        large.encoded(seconds:0.085,fps:60)
+        precondition(large.parallelism == 2)
+        steady(8,0.062)
+        precondition(large.parallelism == 3)
+        large.observe(fps:60,elapsed:0.040,queued:7501,mbps:12)
+        precondition(large.parallelism == 2)
+        steady(15,0.062)
+        precondition(large.parallelism == 3)
+        large.observe(fps:60,elapsed:0.090,queued:0,mbps:12)
+        precondition(large.parallelism == 2)
+        steady(20,0.071)
+        precondition(large.parallelism == 2)
+        print("PASS 原生屏第三帧门槛、编码过载及拥塞退回、大帧尾部预编")
         var triple = MacAdaptation(ceiling:upper)
         for _ in 0..<24 {
             triple.recordEncode(0.043)
@@ -287,7 +317,7 @@ enum VideoTest {
             precondition(!fallback.hevc && fallback.key && decoder.decodePixels(fallback.data,width:w,height:h,limit:w) != nil)
             print("PASS NV12 → HEVC 硬编硬解 → 同尺寸 H.264 恢复")
         }
-        // 交替提交两帧和三帧，验证尾帧无需额外提交也能完成，且参考链仍可解码。
+        // 交替提交两帧、三帧和四帧，验证尾帧无需额外提交也能完成，且参考链仍可解码。
         let queue = DispatchQueue(label: "test.video")
         let pipe = MacPipeline(queue:queue, profile:VideoProfile(hd:true,h264:true,mac:upper))
         let decoded = MacDecoder()
@@ -295,7 +325,7 @@ enum VideoTest {
         final class Received { var order = [Int]() }
         let received = Received()
         var nextFrame = 0
-        for count in [2,3,2,3] {
+        for count in [2,3,4,3,2] {
             queue.async { [nextFrame] in
                 for i in nextFrame..<(nextFrame+count) {
                     var px: CVPixelBuffer?
@@ -315,8 +345,8 @@ enum VideoTest {
             nextFrame += count
             for _ in 0..<count { precondition(done.wait(timeout:.now()+2) == .success) }
         }
-        precondition(received.order == Array(0..<10))
-        print("PASS Mac 异步双帧与三帧按序解码和静止尾帧排空")
+        precondition(received.order == Array(0..<nextFrame))
+        print("PASS Mac 异步双帧、三帧与四帧按序解码和静止尾帧排空")
         if let path = CommandLine.arguments.dropFirst().first {
             try stream.write(to: URL(fileURLWithPath: path))
         }

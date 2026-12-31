@@ -393,13 +393,20 @@ struct MacAdaptation {
 // 解码确认包括网络往返和控制端处理。60 fps 下略超 50 ms 仍可从第三帧获益。
 // 只在队列清空且确认稳定时扩窗，积压或长延迟立即恢复两帧。
 struct MacFrameWindow {
-    // 编码并行度与等待网络确认的帧数分别控制。只在高帧率且持续接近双帧预算时扩容。
+    // 只对高分辨率 60 fps 放宽第三帧门槛。发送窗口仍按实际确认时间单独控制。
+    let native60: Bool
+    private var timely = 0
+    init(native60: Bool = false) { self.native60 = native60 }
+
     private var pressure = 0
     private(set) var parallelism = 2
 
     mutating func encoded(seconds: Double, fps: Int) {
         let periods = seconds * Double(fps)
-        if fps < 45 || periods < 1.35 || periods >= 3 {
+        // 双帧下连续稳定才允许扩容，第三帧本身会增加编码等待，退出阈值留出余量。
+        let extended = native60 && fps == 60 && timely == 8
+        let slow = extended ? seconds >= (parallelism == 3 ? 0.085 : 0.070) : periods >= 3
+        if fps < 45 || periods < 1.35 || slow {
             pressure = 0
             parallelism = 2
         } else if periods >= 1.65 {
@@ -411,8 +418,8 @@ struct MacFrameWindow {
     static func queueThreshold(_ mbps: Int) -> Int { mbps * 2500 }
 
     func prepareLimit(queued: Int, mbps: Int) -> Int {
-        // 大帧还需超过 20 ms 才能发完时，只保留最新采集帧。
-        if queued > Self.queueThreshold(mbps) { return 0 }
+        // 高分屏大帧发送的最后 40 ms 可预编一帧，实际入队仍受 20 ms 门槛限制。
+        if queued > Self.queueThreshold(mbps) * (native60 ? 2 : 1) { return 0 }
         return queued > mbps * 625 ? 1 : parallelism
     }
 
@@ -427,6 +434,7 @@ struct MacFrameWindow {
     mutating func observe(fps: Int, elapsed: Double, queued: Int, mbps: Int = 0) {
         // 少于 5 ms 的尾片无需同时收紧编码和网络窗口。
         let busy = queued > mbps * 625
+        timely = !busy && elapsed < 0.065 ? min(8, timely + 1) : 0
         if elapsed >= 0.080 || busy {
             pressure = 0
             parallelism = 2

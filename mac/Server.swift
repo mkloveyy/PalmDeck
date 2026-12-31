@@ -340,7 +340,7 @@ private final class PeerSession {
             }
             pacer?.writable = { [weak self] in self?.desktop.drain() }
         }
-        frameWindow = MacFrameWindow()
+        frameWindow = MacFrameWindow(native60: settings.width > 2560 && settings.fps == 60)
         pacer?.mbps = settings.mbps
         desktop.macStream = settings
         send(Data([24] + settings.packet.dropFirst()))
@@ -1147,9 +1147,11 @@ final class MacPacer {
         let n = min(data.count - offset, mbps * 1250)
         deadline = max(now - 0.002, deadline) + Double(n) / Double(mbps * 125000)
         let slice = data.subdata(in: offset..<(offset + n))
-        let blocked = remaining > MacFrameWindow.queueThreshold(mbps)
+        let before = remaining
+        let threshold = MacFrameWindow.queueThreshold(mbps)
         offset += n
-        let resume = blocked && remaining <= MacFrameWindow.queueThreshold(mbps)
+        let resume = (before > 2 * threshold && remaining <= 2 * threshold) ||
+                     (before > threshold && remaining <= threshold)
         connection.send(content: slice, completion: .contentProcessed { [weak self] err in
             guard let self else { return }
             if err != nil { self.failed(); return }

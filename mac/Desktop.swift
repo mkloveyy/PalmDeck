@@ -560,6 +560,8 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         let h264 = current.profile.h264 && onVideo != nil && encoderRetry == nil
         let pipeline = current.profile.macVideo && h264
+        // 新流首帧是大关键帧，等其大小已知后再送编，避免首屏后追放过期画面。
+        if pipeline && current.profile.longest > 2560 && current.submitted == 1 && inFlight > 0 { return }
         // 拥塞时把待处理位置留给最新采集帧，避免先编码再排队。确认回调会再次 drain。
         guard inFlight < (pipeline ? (prepareLimit?() ?? 2) : 1), resumeEncoding == nil,
               idleResume == nil, frameLock.withLock({ pending != nil }) else { return }
