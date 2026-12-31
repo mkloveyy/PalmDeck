@@ -103,10 +103,33 @@ enum VideoTest {
         print("PASS 自动 12 Mbps / 60 fps 起步、短暂抖动、持续拥塞退档、冷却恢复和在途帧数")
         for _ in 0..<16 { window.observe(fps:60, elapsed:0.060, queued:0) }
         precondition(window.limit == 4)
-        precondition(!window.canSend(outstanding:1,queued:75001,mbps:15))
-        precondition(window.canSend(outstanding:0,queued:90000,mbps:15))
-        precondition(window.canSend(outstanding:3,queued:75000,mbps:15))
-        precondition(!window.canSend(outstanding:4,queued:0,mbps:15))
+        precondition(!window.canSend(outstanding:1,queued:37501,mbps:15,bytes:100))
+        precondition(window.canSend(outstanding:0,queued:0,mbps:15,bytes:420000))
+        precondition(!window.canSend(outstanding:1,queued:100,mbps:15,bytes:420000))
+        precondition(window.canSend(outstanding:3,queued:37500,mbps:15,bytes:37500))
+        precondition(!window.canSend(outstanding:4,queued:0,mbps:15,bytes:1))
+        var pipeline = MacFrameWindow()
+        for _ in 0..<7 { pipeline.encoded(seconds:0.031,fps:60) }
+        precondition(pipeline.parallelism == 2)
+        pipeline.encoded(seconds:0.031,fps:60)
+        precondition(pipeline.prepareLimit(queued:0,mbps:15) == 3)
+        precondition(pipeline.prepareLimit(queued:37500,mbps:15) == 1)
+        precondition(pipeline.prepareLimit(queued:37501,mbps:15) == 0)
+        pipeline.observe(fps:60,elapsed:0.04,queued:1024)
+        precondition(pipeline.parallelism == 2)
+        for _ in 0..<8 { pipeline.encoded(seconds:0.042,fps:60) }
+        precondition(pipeline.parallelism == 3)
+        pipeline.encoded(seconds:0.051,fps:60)
+        precondition(pipeline.parallelism == 2)
+        for _ in 0..<10 { pipeline.encoded(seconds:0.060,fps:30) }
+        precondition(pipeline.parallelism == 2)
+        var triple = MacAdaptation(ceiling:upper)
+        for _ in 0..<24 {
+            triple.recordEncode(0.043)
+            _ = triple.sample(elapsed:0.04,bytes:3000,queued:0,parallelism:3,now:1)
+        }
+        precondition(triple.current == upper)
+        print("PASS 编码并行度 2→3→2、重负载退回、低帧档、发送队列限排与大帧独立发送")
         window.observe(fps:60,elapsed:0.070,queued:0)
         precondition(window.limit == 3)
         window.observe(fps:60,elapsed:0.080,queued:0)
@@ -213,16 +236,17 @@ enum VideoTest {
             precondition(decoded?.width == w && decoded?.height == h)
             stream.append(packet.data)
         }
-        // 同时提交两帧后停止输入，验证尾帧无需第三次提交也能完成，且参考链仍可解码。
+        // 交替提交两帧和三帧，验证尾帧无需额外提交也能完成，且参考链仍可解码。
         let queue = DispatchQueue(label: "test.video")
         let pipe = MacPipeline(queue:queue, profile:VideoProfile(hd:true,h264:true,mac:upper))
         let decoded = MacDecoder()
         let done = DispatchSemaphore(value:0)
         final class Received { var order = [Int]() }
         let received = Received()
-        for pair in 0..<5 {
-            queue.async {
-                for i in (2*pair)...(2*pair+1) {
+        var nextFrame = 0
+        for count in [2,3,2,3] {
+            queue.async { [nextFrame] in
+                for i in nextFrame..<(nextFrame+count) {
                     var px: CVPixelBuffer?
                     precondition(CVPixelBufferCreate(nil,w,h,kCVPixelFormatType_32BGRA,
                         [kCVPixelBufferIOSurfacePropertiesKey:[:]] as CFDictionary,&px) == noErr)
@@ -237,10 +261,11 @@ enum VideoTest {
                     }
                 }
             }
-            for _ in 0..<2 { precondition(done.wait(timeout:.now()+2) == .success) }
+            nextFrame += count
+            for _ in 0..<count { precondition(done.wait(timeout:.now()+2) == .success) }
         }
         precondition(received.order == Array(0..<10))
-        print("PASS Mac 异步双帧按序解码和静止尾帧排空")
+        print("PASS Mac 异步双帧与三帧按序解码和静止尾帧排空")
         if let path = CommandLine.arguments.dropFirst().first {
             try stream.write(to: URL(fileURLWithPath: path))
         }

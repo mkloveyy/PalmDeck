@@ -39,7 +39,10 @@ final class Desktop {
     static var testAVC: Data?
     var macStream: MacStream?
     var previewOnly = false
-    var canPrepareFrame: (() -> Bool)?
+    var prepareLimit: (() -> Int)?
+    var idleViewer: (() -> Bool)?
+    func resumeInteraction() {}
+    func drain() {}
     var onCapture: ((Double,Double,Bool) -> Void)?
     var onEncoded: ((TimeInterval) -> Void)?
     private var frame: ((Data) -> Void)?

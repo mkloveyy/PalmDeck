@@ -12,7 +12,10 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
     private var pending: CVPixelBuffer?
     private var pendingTime = 0.0
     private var pendingMotion = false
-    var canPrepareFrame: (() -> Bool)?
+    var prepareLimit: (() -> Int)?
+    var idleViewer: (() -> Bool)?
+    private var idleResume: DispatchWorkItem?
+    private var lastSubmit = -Double.infinity
     var onCapture: ((Double,Double,Bool) -> Void)?
     private var detailPixels: CVPixelBuffer?
     private var detailWork: DispatchWorkItem?
@@ -503,6 +506,16 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         unsent.removeAll()
         inFlight = 0
+        idleResume?.cancel()
+        idleResume = nil
+        lastSubmit = -.infinity
+    }
+
+    func resumeInteraction() {
+        guard let work = idleResume else { return }
+        work.cancel()
+        idleResume = nil
+        drain()
     }
 
     // 未编码的画面可被覆盖。已经生成的预测帧必须按序发出，否则后续帧无法解码。
@@ -530,7 +543,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: resume)
     }
 
-    private func drain() {
+    func drain() {
         guard choosing == nil, let current = encoding else { return }
         let config = current.config
         while let packet = unsent.first {
@@ -541,9 +554,20 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
         let h264 = current.profile.h264 && onH264 != nil && encoderRetry == nil
         let pipeline = current.profile.macVideo && h264
         // 拥塞时把待处理位置留给最新采集帧，避免先编码再排队。确认回调会再次 drain。
-        guard !pipeline || canPrepareFrame?() != false,
-              inFlight < (pipeline ? 2 : 1), resumeEncoding == nil,
-              frameLock.withLock({ pending != nil }) else { return }
+        guard inFlight < (pipeline ? (prepareLimit?() ?? 2) : 1), resumeEncoding == nil,
+              idleResume == nil, frameLock.withLock({ pending != nil }) else { return }
+        // 保留末帧和原分辨率。另一端正在操作时，空闲端最多每 100 ms 送编一次。
+        let now = ProcessInfo.processInfo.systemUptime
+        let wait = lastSubmit + 0.1 - now
+        if wait > 0, idleViewer?() == true {
+            let work = DispatchWorkItem { [weak self] in
+                self?.idleResume = nil
+                self?.drain()
+            }
+            idleResume = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+            return
+        }
         jpegDetail?.cancel()
         jpegDetail = nil
         let delay = budget.delay(now: ProcessInfo.processInfo.systemUptime)
@@ -556,6 +580,7 @@ final class Desktop: NSObject, SCStreamOutput, SCStreamDelegate {
             return (pending, pendingTime, pendingMotion)
         }
         guard let pixels = buffer else { return }
+        lastSubmit = now
         if pipeline && stamp > 0 {
             let now = ProcessInfo.processInfo.systemUptime
             onCapture?(now - stamp,now,moving)
