@@ -63,9 +63,11 @@ struct VideoProfile: Equatable {
     let bitrate: Int
     let jpegQuality: Double
     let macVideo: Bool
+    let hevc: Bool
 
-    init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil, saver: Bool = false, mac: MacStream? = nil, preview: Bool = false) {
+    init(hd: Bool, h264: Bool, automatic: VideoAdaptation? = nil, saver: Bool = false, mac: MacStream? = nil, preview: Bool = false, hevc: Bool = false) {
         macVideo = mac != nil
+        self.hevc = hevc && h264 && mac != nil && !preview
         self.hd = hd
         self.h264 = h264
         if preview {
@@ -124,24 +126,31 @@ final class VideoEncoder {
     private let session: VTCompressionSession
     private let duration: CMTime
     private var first = true
+    private let hevc: Bool
 
     init?(width: Int, height: Int, profile: VideoProfile, lowDelay: Bool = true) {
         guard profile.h264, MacStream.validSize(width, height, limit: Int(profile.longest)),
               width.isMultiple(of: 2), height.isMultiple(of: 2) else { return nil }
         var encoder: VTCompressionSession?
         var spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
-        if lowDelay { spec[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
+        // 原生高帧率由发送器逐片限速，避免两层短窗口同时丢帧。
+        hevc = profile.hevc && lowDelay
+        let constrained = lowDelay && !hevc && !(profile.macVideo && profile.fps >= 45 && width > 2560)
+        if constrained { spec[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
         guard VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
-                                         codecType: kCMVideoCodecType_H264, encoderSpecification: spec as CFDictionary,
+                                         codecType: hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264, encoderSpecification: spec as CFDictionary,
                                          imageBufferAttributes: nil, compressedDataAllocator: nil,
                                          outputCallback: nil, refcon: nil, compressionSessionOut: &encoder) == noErr,
               let encoder else { return nil }
         let options: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
-            kVTCompressionPropertyKey_ProfileLevel: lowDelay ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_H264_Baseline_AutoLevel,
+            kVTCompressionPropertyKey_ProfileLevel: hevc ? kVTProfileLevel_HEVC_Main_AutoLevel :
+                lowDelay ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_H264_Baseline_AutoLevel,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ExpectedFrameRate: profile.fps,
-            kVTCompressionPropertyKey_MaxKeyFrameInterval: profile.fps * 8,
+            // Mac 可靠有序传输，切源、重配和解码恢复都以新关键帧开始。
+            // 高分屏减少周期性大帧占用整个发送窗口的次数。
+            kVTCompressionPropertyKey_MaxKeyFrameInterval: profile.fps * (profile.macVideo && width > 2560 ? 60 : 8),
             kVTCompressionPropertyKey_AverageBitRate: profile.bitrate
         ]
         guard VTSessionSetProperties(encoder, propertyDictionary: options as CFDictionary) == noErr else {
@@ -149,7 +158,7 @@ final class VideoEncoder {
             return nil
         }
         // 向编码器请求短时码率限制。部分硬件不支持，外层仍按实际字节数调度。
-        if lowDelay {
+        if constrained {
             // Mac 会按档位逐片发送。收紧大帧突发预算，手机仍用原参数。
             let window = profile.macVideo ? 0.22 : 0.5
             let bytes = Double(profile.bitrate) / 8 * (profile.macVideo ? window : 1)
@@ -168,7 +177,7 @@ final class VideoEncoder {
 
     private final class Output { var sample: CMSampleBuffer? }
 
-    func encode(_ pixels: CVPixelBuffer) -> (data: Data, key: Bool)? {
+    func encode(_ pixels: CVPixelBuffer) -> Packet? {
         let output = Output()
         let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixels,
             presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), duration: duration,
@@ -181,7 +190,11 @@ final class VideoEncoder {
         return packet(sample)
     }
 
-    typealias Packet = (data: Data, key: Bool)
+    struct Packet {
+        let data: Data
+        let key: Bool
+        let hevc: Bool
+    }
     enum Result { case encoded(Packet), dropped, failed }
 
     // Mac 在串行采集队列提交，回调按解码顺序回到同一队列。旧流释放后不再输出。
@@ -213,15 +226,13 @@ final class VideoEncoder {
         }) == noErr else { return nil }
         var header: Int32 = 0
         var count = 0
-        guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: 0,
-            parameterSetPointerOut: nil, parameterSetSizeOut: nil,
-            parameterSetCountOut: &count, nalUnitHeaderLengthOut: &header) == noErr, count >= 2,
-              let frame = Self.annexB(avcc, header: Int(header), parameter: { index in
+        let getSet = hevc ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex :
+                             CMVideoFormatDescriptionGetH264ParameterSetAtIndex
+        guard getSet(format, 0, nil, nil, &count, &header) == noErr, count >= (hevc ? 3 : 2),
+              let frame = Self.annexB(avcc, header: Int(header), hevc: hevc, parameter: { index in
                   var ptr: UnsafePointer<UInt8>?
                   var size = 0
-                  guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: index,
-                    parameterSetPointerOut: &ptr, parameterSetSizeOut: &size,
-                    parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
+                  guard getSet(format, index, &ptr, &size, nil, nil) == noErr,
                         let ptr, (1...65535).contains(size) else { return nil }
                   return Data(bytes: ptr, count: size)
               }), !first || frame.key else { return nil }
@@ -230,7 +241,7 @@ final class VideoEncoder {
     }
 
     // VideoToolbox 给出 AVCC 长度前缀。每个 IDR 自带 SPS、PPS，可独立重建 Android 解码器。
-    static func annexB(_ avcc: Data, header: Int, parameter: (Int) -> Data?) -> (data: Data, key: Bool)? {
+    static func annexB(_ avcc: Data, header: Int, hevc: Bool = false, parameter: (Int) -> Data?) -> Packet? {
         guard header == 4 || header == 2 || header == 1 else { return nil }
         let start: [UInt8] = [0, 0, 0, 1]
         var result = Data(), key = false, picture = false
@@ -240,25 +251,28 @@ final class VideoEncoder {
             let size = avcc[offset..<(offset + header)].reduce(0) { ($0 << 8) | Int($1) }
             offset += header
             guard size > 0, size <= avcc.endIndex - offset else { return nil }
-            let type = avcc[offset] & 31
-            key = key || type == 5
-            picture = picture || type == 1 || type == 5
+            guard !hevc || size >= 2 else { return nil }
+            let type = hevc ? (avcc[offset] >> 1) & 63 : avcc[offset] & 31
+            key = key || (hevc ? (16...23).contains(type) : type == 5)
+            picture = picture || (hevc ? type <= 31 : type == 1 || type == 5)
             result.append(contentsOf: start)
             result.append(avcc[offset..<(offset + size)])
             offset += size
         }
         if key {
-            guard let sps = parameter(0), let pps = parameter(1),
-                  let s = sps.first, s & 31 == 7, let p = pps.first, p & 31 == 8 else { return nil }
-            var prefix = Data(start)
-            prefix.append(sps)
-            prefix.append(contentsOf: start)
-            prefix.append(pps)
+            var prefix = Data()
+            let types: [UInt8] = hevc ? [32,33,34] : [7,8]
+            for (index, expected) in types.enumerated() {
+                guard let bytes = parameter(index), let first = bytes.first, !hevc || bytes.count >= 2,
+                      (hevc ? (first >> 1) & 63 : first & 31) == expected else { return nil }
+                prefix.append(contentsOf: start)
+                prefix.append(bytes)
+            }
             prefix.append(result)
             result = prefix
         }
         guard picture, result.count <= 6 * 1024 * 1024 else { return nil }
-        return (result, key)
+        return Packet(data: result, key: key, hevc: hevc)
     }
 }
 
@@ -275,6 +289,7 @@ struct MotionBurst {
 }
 
 struct MacAdaptation {
+    private let nativeFirst: Bool
     private let steps: [MacStream]
     private var state: VideoAdaptation
     private let compute: [MacStream]
@@ -288,7 +303,7 @@ struct MacAdaptation {
     var current: MacStream { target(index) }
     private func target(_ index: Int) -> MacStream {
         let limit = steps[state.level].capped(at: compute[index])
-        guard moving, limit.width > 3024, limit.fps >= 45 else { return limit }
+        guard !nativeFirst, moving, limit.width > 3024, limit.fps >= 45 else { return limit }
         return MacStream(limit.mbps, limit.fps, 3024)!
     }
 
@@ -326,7 +341,8 @@ struct MacAdaptation {
         adjusted = now
     }
 
-    init(ceiling: MacStream = .standard) {
+    init(ceiling: MacStream = .standard, nativeFirst: Bool = false) {
+        self.nativeFirst = nativeFirst
         // 高分屏先降低帧率。裁剪到用户上限后合并重复档位，避免无效重配。
         let high = ceiling.width > 2560 ? MacStream(12,45,ceiling.width)! : .standard
         var ladder = [MacStream(2,15,1920)!, MacStream(4,30,2560)!, MacStream(7,45,2560)!,
@@ -337,13 +353,13 @@ struct MacAdaptation {
         ladder.append(ceiling)
         var levels: [MacStream] = []
         for level in ladder {
-            let step = level.capped(at: ceiling)
+            let step = MacStream(level.mbps,level.fps,nativeFirst ? ceiling.width : level.width)!.capped(at: ceiling)
             if levels.last != step { levels.append(step) }
         }
         // 编码吃紧时保留码率。先降帧，再逐档缩放，禁止超过用户选的上限。
         var limits = [ceiling]
         for (fps, width) in [(45,3456),(45,3024),(45,2560),(30,2560),(30,1920),(20,1920),(15,1280)] {
-            let next = MacStream(ceiling.mbps,fps,width)!.capped(at: ceiling)
+            let next = MacStream(ceiling.mbps,fps,nativeFirst ? ceiling.width : width)!.capped(at: ceiling)
             if limits.last != next { limits.append(next) }
         }
         compute = limits
@@ -397,7 +413,7 @@ struct MacFrameWindow {
     func prepareLimit(queued: Int, mbps: Int) -> Int {
         // 大帧还需超过 20 ms 才能发完时，只保留最新采集帧。
         if queued > Self.queueThreshold(mbps) { return 0 }
-        return queued > 0 ? 1 : parallelism
+        return queued > mbps * 625 ? 1 : parallelism
     }
 
     private var healthy = 0
@@ -408,17 +424,19 @@ struct MacFrameWindow {
         guard outstanding < limit else { return false }
         return queued == 0 || (queued <= Self.queueThreshold(mbps) && queued + bytes <= mbps * 5000)
     }
-    mutating func observe(fps: Int, elapsed: Double, queued: Int) {
-        if elapsed >= 0.080 || queued > 0 {
+    mutating func observe(fps: Int, elapsed: Double, queued: Int, mbps: Int = 0) {
+        // 少于 5 ms 的尾片无需同时收紧编码和网络窗口。
+        let busy = queued > mbps * 625
+        if elapsed >= 0.080 || busy {
             pressure = 0
             parallelism = 2
         }
         let frames = elapsed * Double(fps)
-        guard fps >= 45, queued == 0, elapsed < 0.080, frames >= 1.7 else {
+        guard fps >= 45, !busy, elapsed < 0.080, frames >= 1.7 else {
             healthy = 0
             return
         }
-        if fps == 60 && frames > 3 && elapsed <= 0.067 { healthy = min(12, healthy + 1) }
+        if fps == 60 && frames > 2.7 && elapsed <= 0.067 { healthy = min(12, healthy + 1) }
         else if frames > 2 { healthy = min(4, healthy + 1) }
         else { healthy = min(4, healthy) }
     }

@@ -56,6 +56,7 @@ import VideoToolbox
         func connect(_ pin: String) {
             link.connect(host:"127.0.0.1",local:"127.0.0.1",code:pin,remember:true,port:port)
         }
+        var hevcPacket: Data?
         let profile = VideoProfile(hd:false,h264:true,mac:.office)
         if let encoder = VideoEncoder(width:640,height:360,profile:profile) ??
             VideoEncoder(width:640,height:360,profile:profile,lowDelay:false) {
@@ -67,6 +68,10 @@ import VideoToolbox
             memset(CVPixelBufferGetBaseAddress(pixels)!, 100, CVPixelBufferGetDataSize(pixels))
             CVPixelBufferUnlockBaseAddress(pixels, [])
             Desktop.testAVC = encoder.encode(pixels)!.data
+            if MacDecoder.canDecodeHEVC {
+                let hevc = VideoProfile(hd:true,h264:true,mac:.office,hevc:true)
+                hevcPacket = VideoEncoder(width:640,height:360,profile:hevc)?.encode(pixels)?.data
+            }
         }
         host.start()
         wait("启动") { code.count == 8 }
@@ -91,6 +96,11 @@ import VideoToolbox
         wait("静止恢复原生") { link.applied == maxStream }
         link.matchDisplay(2100)
         wait("按窗口匹配上限") { link.applied == MacStream(30,60,2560) }
+        precondition(link.videoOptions && !link.preferHEVC && !link.nativeFirst)
+        link.setVideoOptions(hevc:false,native:true)
+        wait("保持长边覆盖智能缩放") { link.applied == maxStream }
+        link.setVideoOptions(hevc:false,native:false)
+        wait("恢复智能缩放") { link.applied == MacStream(30,60,2560) }
         link.displayMode = .pixel
         wait("恢复原始像素") { link.applied == maxStream }
         let bounds = CGRect(x:0,y:0,width:1000,height:800)
@@ -385,6 +395,7 @@ import VideoToolbox
         wait("远程权限") { link.permissions == 15 }
         precondition(link.automatic && link.ceiling == MacStream(20,45,3024))
         link.chooseDisplay(.pixel)
+        link.setVideoOptions(hevc:false,native:true)
         link.setQuality(MacStream(14,45,3024)!)
         wait("设置配对固定档") { link.applied == MacStream(14,45,3024) }
         precondition(host.curtainAvailable, "已配对 Mac 免码重连并出画")
@@ -428,6 +439,7 @@ import VideoToolbox
         link.chooseClipboard(false)
         wait("双端停用") { !host.macExchange.syncing && !link.exchange.syncing }
         print("PASS 免码恢复剪贴板、输入法和键盘模式，重连不接管按键，不外发断开期间内容")
+        precondition(link.videoOptions && link.nativeFirst)
         precondition(!link.automatic && link.applied == MacStream(14,45,3024) && link.displayMode == .pixel)
         link.changeMode(automatic:true)
         wait("恢复配对自动上限") { link.applied == MacStream(20,45,3024) }
@@ -467,6 +479,20 @@ import VideoToolbox
         wait("仅关闭副屏") { link.previewImage == nil && host.desktops.count == 2 }
         if Desktop.testAVC != nil {
             wait("等候发送窗口空闲") { host.takeStreamStats().first?.outstanding == 0 }
+            if let hevcPacket, let avc = Desktop.testAVC {
+                link.setVideoOptions(hevc:true,native:true)
+                wait("主机接受 HEVC") { desktop.preferHEVC }
+                let old = link.lastImage
+                precondition(desktop.sendKey(hevcPacket))
+                wait("HEVC 出画") { link.lastImage !== old && link.stats.contains("HEVC") }
+                precondition(desktop.corruptFrame())
+                wait("HEVC 错帧只退到 H.264") { link.failedHEVC && !desktop.preferHEVC }
+                let previous = link.lastImage
+                precondition(desktop.sendKey(avc))
+                wait("重新解码 H.264") { link.lastImage !== previous && link.stats.contains("H.264") }
+                precondition(link.ready && link.recoveryNote.isEmpty)
+                print("PASS HEVC 实际出画、损坏帧恢复 H.264，连接保持")
+            }
             precondition(desktop.corruptFrame())
             wait("模拟解码失败转 JPEG") { !link.recoveryNote.isEmpty && link.lastImage?.bitmap != nil }
             wait("自动重试恢复 H.264") { link.recoveryNote.isEmpty && link.lastImage?.pixels != nil }

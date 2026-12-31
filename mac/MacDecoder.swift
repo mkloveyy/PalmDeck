@@ -3,7 +3,7 @@ import CoreImage
 import ImageIO
 import QuartzCore
 
-// H.264 保留解码器的像素缓冲区，只有 JPEG 或旧显示路径才使用 CGImage。
+// H.264 / HEVC 保留解码器的像素缓冲区，只有 JPEG 或旧显示路径才使用 CGImage。
 final class ViewerFrame {
     let pixels: CVPixelBuffer?
     let bitmap: CGImage?
@@ -26,6 +26,7 @@ final class ViewerFrame {
 
 // One serial decoder per connection. No frame or desktop data is persisted.
 final class MacDecoder {
+    static let canDecodeHEVC = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
     private var parameters: [Data] = []
@@ -44,24 +45,35 @@ final class MacDecoder {
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
-    private func start(_ sps: Data, _ pps: Data, width: Int, height: Int) -> Bool {
-        if session != nil && parameters == [sps,pps] { return true }
+    private func start(_ vps: Data?, _ sps: Data, _ pps: Data, width: Int, height: Int) -> Bool {
+        let sets = [vps,sps,pps].compactMap { $0 }
+        if session != nil && parameters == sets { return true }
         if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         format = nil
         let status = sps.withUnsafeBytes { (a: UnsafeRawBufferPointer) in
             pps.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
-                CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: 2,
+                if let vps {
+                    return vps.withUnsafeBytes { (v: UnsafeRawBufferPointer) in
+                        CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: nil, parameterSetCount: 3,
+                            parameterSetPointers: [v.bindMemory(to: UInt8.self).baseAddress!,
+                                a.bindMemory(to: UInt8.self).baseAddress!, b.bindMemory(to: UInt8.self).baseAddress!],
+                            parameterSetSizes: [v.count,a.count,b.count], nalUnitHeaderLength: 4,
+                            extensions: nil, formatDescriptionOut: &format)
+                    }
+                }
+                return CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: 2,
                     parameterSetPointers: [a.bindMemory(to: UInt8.self).baseAddress!, b.bindMemory(to: UInt8.self).baseAddress!],
                     parameterSetSizes: [a.count,b.count], nalUnitHeaderLength: 4, formatDescriptionOut: &format)
             }
         }
         guard status == noErr, let format, format.dimensions.width == width, format.dimensions.height == height else { return false }
-        let spec = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true] as CFDictionary
+        let spec = [vps == nil ? kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder :
+                    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true] as CFDictionary
         guard VTDecompressionSessionCreate(allocator: nil, formatDescription: format,
             decoderSpecification: spec, imageBufferAttributes: nil, outputCallback: nil, decompressionSessionOut: &session) == noErr,
             let session else { return false }
-        parameters = [sps,pps]
+        parameters = sets
         VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         var used: CFTypeRef?
         _ = withUnsafeMutablePointer(to: &used) {
@@ -80,11 +92,11 @@ final class MacDecoder {
         return context.createCGImage(image, from: image.extent)
     }
 
-    func decodePixels(_ data: Data, width: Int, height: Int, limit: Int) -> CVPixelBuffer? {
+    func decodePixels(_ data: Data, width: Int, height: Int, limit: Int, hevc: Bool = false) -> CVPixelBuffer? {
         guard min(width,height) >= 2, MacStream.validSize(width, height, limit: limit),
               data.count <= 6 * 1024 * 1024 else { return nil }
         let prefix = Data([0,0,0,1])
-        var sps: Data?, pps: Data?, packet = Data()
+        var vps: Data?, sps: Data?, pps: Data?, packet = Data()
         guard data.starts(with: prefix) else { return nil }
         var i = data.startIndex + 4
         var count = 0
@@ -93,9 +105,11 @@ final class MacDecoder {
             count += 1
             guard end > i, count <= 256 else { return nil }
             let nal = data[i..<end]
-            switch data[i] & 31 {
-            case 7: sps = Data(nal)
-            case 8: pps = Data(nal)
+            guard !hevc || nal.count >= 2 else { return nil }
+            switch (hevc, hevc ? (data[i] >> 1) & 63 : data[i] & 31) {
+            case (true,32): vps = Data(nal)
+            case (true,33), (false,7): sps = Data(nal)
+            case (true,34), (false,8): pps = Data(nal)
             default:
                 var n = UInt32(nal.count).bigEndian
                 withUnsafeBytes(of: &n) { packet.append(contentsOf: $0) }
@@ -103,11 +117,11 @@ final class MacDecoder {
             }
             i = end + 4
         }
-        if sps != nil || pps != nil {
-            guard let sps, let pps, start(sps, pps, width: width, height: height) else { return nil }
+        if vps != nil || sps != nil || pps != nil {
+            guard !hevc || vps != nil, let sps, let pps, start(vps, sps, pps, width: width, height: height) else { return nil }
         }
         guard let session, let format, format.dimensions.width == width, format.dimensions.height == height,
-              !packet.isEmpty else { return nil }
+              CMFormatDescriptionGetMediaSubType(format) == (hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264), !packet.isEmpty else { return nil }
         var block: CMBlockBuffer?, sample: CMSampleBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: packet.count,
             blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: packet.count, flags: 0,
