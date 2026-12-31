@@ -1,3 +1,4 @@
+import CoreVideo
 import CoreGraphics
 import CoreImage
 import ImageIO
@@ -71,6 +72,11 @@ enum CaptureSourceTest {
         let retina = VideoProfile(hd:false,h264:true,mac:.native)
         let native = Desktop.configuration(size:CGSize(width:1728,height:1117),pixelScale:2,profile:retina)
         precondition(native.width == 3456 && native.height == 2234 && native.minimumFrameInterval.timescale == 30)
+        let hevc = Desktop.configuration(size:CGSize(width:1728,height:1117),pixelScale:2,
+            profile:VideoProfile(hd:true,h264:true,mac:MacStream(12,60,3456),hevc:true))
+        precondition(hevc.width == 3456 && hevc.height == 2234 && hevc.minimumFrameInterval.timescale == 60)
+        precondition(hevc.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        precondition(native.pixelFormat == kCVPixelFormatType_32BGRA)
         let square = Desktop.configuration(size:CGSize(width:2000,height:2000),pixelScale:2,profile:retina)
         precondition(square.width == 2560 && square.height == 2560)
         let unscaled = Desktop.configuration(size:CGSize(width:1440,height:900),pixelScale:1,profile:retina)

@@ -203,6 +203,8 @@ private final class PeerSession {
     let desktop = Desktop()
     private(set) var preview: Desktop?
     private var supportsPreview = false
+    private var videoOptions = false
+    private var nativeFirst = false
     private var listedDisplays = Set<UInt32>()
     private var pendingPreview: Data?
     private var previewBusy = false
@@ -371,7 +373,7 @@ private final class PeerSession {
     func takeStreamStats() -> StreamMeter.Sample? {
         guard active, video, !sourceLost, !waitingForSource else { return nil }
         return meter.take(device: fromMac ? "Mac" : "手机", codec: sentCodec ?? "等待首帧",
-                          outstanding: sentFrames.count, limit: sentCodec == "H.264" ? frameWindow.limit : 2,
+                          outstanding: sentFrames.count, limit: sentCodec != "JPEG" ? frameWindow.limit : 2,
                           queued: pacer?.remaining)
     }
     private var video = false
@@ -580,13 +582,13 @@ private final class PeerSession {
 
     private func next() {
         read(1) { tag in
-            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7, 4, 1, 2, 4, 4, 4]
+            let sizes = [0, 5, 4, 2, 1, 1, 0, 0, 0, 2, 1, 0, 5, 2, 1, 4, 0, 0, 1, 2, 7, 4, 1, 2, 4, 4, 4, 1]
             let kind = Int(tag[0])
             guard sizes.indices.contains(kind), kind != 0, kind <= 10 || self.extended,
                   kind <= 17 || self.features,
                   kind < 21 || self.fromMac,
                   !self.fromMac || [1,2,3,4,7,9,13,15,18,21].contains(kind) || (self.modern && [11,12,14,17,22,23,24].contains(kind)) ||
-                    (self.supportsPreview && [25,26].contains(kind)) else {
+                    (self.supportsPreview && [25,26].contains(kind)) || (self.videoOptions && kind == 27) else {
                 self.disconnect(); return
             }
             if sizes[kind] == 0 {
@@ -597,7 +599,7 @@ private final class PeerSession {
                     self.meter.confirmationTime += elapsed
                     if self.features && self.video {
                         if let cfg = self.desktop.macStream {
-                            self.frameWindow.observe(fps: cfg.fps, elapsed: elapsed, queued: self.pacer?.remaining ?? 0)
+                            self.frameWindow.observe(fps: cfg.fps, elapsed: elapsed, queued: self.pacer?.remaining ?? 0, mbps: cfg.mbps)
                         }
                         self.desktop.acknowledgeFrame(elapsed: elapsed)
                         if !self.switching, self.frameGate == .open,
@@ -623,12 +625,16 @@ private final class PeerSession {
                     let id = UInt32(number(0)) << 16 | UInt32(number(2))
                     if kind == 25 { self.openPreview(id) }
                     else if self.previewID == id { self.previewBusy = false; self.flushPreview() }
+                case 27:
+                    guard body[0] < 4 else { self.disconnect(); return }
+                    self.desktop.preferHEVC = body[0] & 1 != 0
+                    self.nativeFirst = body[0] & 2 != 0
                 case 21, 24:
                     guard let settings = MacStream(Int(body[0]), Int(body[1]), number(2)) else {
                         self.disconnect(); return
                     }
                     self.resetMotion()
-                    self.adaptiveMac = kind == 24 ? MacAdaptation(ceiling: settings) : nil
+                    self.adaptiveMac = kind == 24 ? MacAdaptation(ceiling: settings, nativeFirst: self.nativeFirst) : nil
                     self.apply(settings)
                 case 22:
                     guard body == [1] else { self.disconnect(); return }
@@ -734,6 +740,11 @@ private final class PeerSession {
                     } else if self.modern, self.pairedSession, !self.video, body == [80,68,56,1] {
                         self.supportsPreview = true
                         self.send(Data([28]))
+                    } else if self.modern, !self.video, body.prefix(3) == [80,68,57], body[3] < 4 {
+                        self.videoOptions = true
+                        self.desktop.preferHEVC = body[3] & 1 != 0
+                        self.nativeFirst = body[3] & 2 != 0
+                        self.send(Data([32]))
                     } else { self.send(Data([14] + body)) }
                 case 10:
                     if self.features && body[0] <= (self.supportsSaver ? 3 : 2) {
@@ -923,20 +934,20 @@ private final class PeerSession {
     private func configureVideo() {
         guard features, video else { return }
         latest = nil
-        desktop.configureVideo(h264: h264, adaptive: automatic, saver: saver) { [weak self, weak c = client] au, w, h, key in
+        desktop.configureVideo(h264: h264, adaptive: automatic, saver: saver) { [weak self, weak c = client] au, w, h, key, hevc in
             guard let self, let c, self.client === c, self.video, self.h264, !self.switching,
                   !self.waitingForSource, !self.sourceLost,
                   self.frameWindow.canSend(outstanding: self.sentFrames.count,
                                            queued: self.pacer?.remaining ?? 0, mbps: self.pacer?.mbps ?? 0, bytes: au.count),
                   (1...6 * 1024 * 1024).contains(au.count) else { return false }
             self.latest = nil
-            self.sendFrame(au, header: [20] + bytes(w) + bytes(h) + [key ? 1 : 0], size: "\(w)×\(h)")
+            self.sendFrame(au, header: [hevc ? 31 : 20] + bytes(w) + bytes(h) + [key ? 1 : 0], size: "\(w)×\(h)")
             return true
         }
     }
 
     private func sendFrame(_ data: Data, header: [UInt8], size: String? = nil) {
-        let codec = header.first == 20 ? "H.264" : "JPEG"
+        let codec = header.first == 31 ? "HEVC" : header.first == 20 ? "H.264" : "JPEG"
         if sentCodec != codec {
             sentCodec = codec
             videoLog.notice("Sending \(codec, privacy: .public)")
@@ -1031,6 +1042,9 @@ private final class PeerSession {
     private func disconnect(finalPacket: Data? = nil) {
         stopPreview()
         supportsPreview = false
+        videoOptions = false
+        desktop.preferHEVC = false
+        nativeFirst = false
         listedDisplays.removeAll()
         mainSource = true
         let wasPaired = active

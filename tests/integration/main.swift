@@ -37,6 +37,7 @@ final class SystemSound {
 
 final class Desktop {
     static var testAVC: Data?
+    var preferHEVC = false
     var macStream: MacStream?
     var previewOnly = false
     var prepareLimit: (() -> Int)?
@@ -46,7 +47,7 @@ final class Desktop {
     var onCapture: ((Double,Double,Bool) -> Void)?
     var onEncoded: ((TimeInterval) -> Void)?
     private var frame: ((Data) -> Void)?
-    private var avc: ((Data, Int, Int, Bool) -> Bool)?
+    private var avc: ((Data, Int, Int, Bool, Bool) -> Bool)?
     private var pending = false
     private var waitingForSource = false
     private var pressed: EditorHit?
@@ -63,33 +64,34 @@ final class Desktop {
         onFrame(picture)
     }
     func setHD(_ enabled: Bool, completion: @escaping (Bool) -> Void) { completion(enabled) }
-    func configureVideo(h264: Bool, adaptive: Bool, saver: Bool, onH264: @escaping (Data, Int, Int, Bool) -> Bool) {
+    func configureVideo(h264: Bool, adaptive: Bool, saver: Bool, onVideo: @escaping (Data, Int, Int, Bool, Bool) -> Bool) {
         if macStream != nil {
             if !h264 { avc = nil; frame?(picture + Data(count: max(0,250000 - picture.count))) }
             else if let packet = Self.testAVC, avc == nil {
-                avc = onH264
+                avc = onVideo
                 if !waitingForSource {
                     onEncoded?(0.012)
-                    precondition(onH264(packet,640,360,true))
+                    precondition(onVideo(packet,640,360,true,false))
                 }
             }
             return
         }
         if h264 && avc == nil {
             // 两个未确认帧占满发送窗口，第三个帧等 ACK 才重试。
-            guard adaptive, onH264(key,1920,1080,true), onH264(delta,1920,1080,false),
-                  !onH264(delta,1920,1080,false) else { finish("自动画质或视频帧限流异常") }
-            avc = onH264
+            guard adaptive, onVideo(key,1920,1080,true,false), onVideo(delta,1920,1080,false,false),
+                  !onVideo(delta,1920,1080,false,false) else { finish("自动画质或视频帧限流异常") }
+            avc = onVideo
             pending = true
         } else if !h264 && avc != nil {
             avc = nil
             frame?(picture)
         }
     }
-    func corruptFrame() -> Bool { avc?(Data([0,0,1]),640,360,false) ?? false }
+    func corruptFrame() -> Bool { avc?(Data([0,0,1]),640,360,false,preferHEVC) ?? false }
+    func sendKey(_ packet: Data) -> Bool { avc?(packet,640,360,true,preferHEVC) ?? false }
     func acknowledgeFrame(elapsed: TimeInterval) {
         if pending {
-            guard elapsed >= 0, avc?(delta,1920,1080,false) == true else { finish("未能根据 ACK 恢复传输") }
+            guard elapsed >= 0, avc?(delta,1920,1080,false,false) == true else { finish("未能根据 ACK 恢复传输") }
             pending = false
         }
     }
@@ -108,9 +110,9 @@ final class Desktop {
         completion(valid)
         if valid {
             if macStream != nil, let packet = Self.testAVC, let avc {
-                precondition(avc(packet,640,360,true))
+                precondition(avc(packet,640,360,true,false))
             } else if let avc {
-                guard avc(key,1920,1080,true) else { finish("新来源首帧未送达") }
+                guard avc(key,1920,1080,true,false) else { finish("新来源首帧未送达") }
             } else { frame?(picture) }
         }
     }

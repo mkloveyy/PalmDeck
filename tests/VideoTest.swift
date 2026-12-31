@@ -210,6 +210,33 @@ enum VideoTest {
         }
         print("自适应降档与恢复、手动档、H.264 Annex-B 和异常输入测试通过")
 
+        let native = MacStream(12,60,3456)!
+        var locked = MacAdaptation(ceiling:native,nativeFirst:true)
+        precondition(locked.motion(true) == nil && locked.current == native)
+        for n in 0..<6 {
+            for _ in 0..<5 { _ = locked.sample(elapsed:0.35,bytes:800,queued:0,now:Double(n*3)) }
+            precondition(locked.current.width == native.width)
+        }
+        precondition(locked.current == MacStream(2,15,3456))
+        var load = MacAdaptation(ceiling:native,nativeFirst:true)
+        for n in 0..<4 {
+            for _ in 0..<24 { load.recordEncode(0.2) }
+            _ = load.sample(elapsed:0.03,bytes:500,queued:0,now:Double(n*4))
+        }
+        precondition(load.current == MacStream(12,15,3456))
+        var paced = MacFrameWindow()
+        for _ in 0..<12 { paced.observe(fps:60,elapsed:0.048,queued:7500,mbps:12) }
+        precondition(paced.limit == 4 && paced.prepareLimit(queued:7500,mbps:12) == 2)
+        paced.observe(fps:60,elapsed:0.048,queued:7501,mbps:12)
+        precondition(paced.limit == 2 && paced.prepareLimit(queued:7501,mbps:12) == 1)
+        precondition(!VideoProfile(hd:true,h264:true,hevc:true).hevc)
+        precondition(!VideoProfile(hd:true,h264:true,mac:native,preview:true,hevc:true).hevc)
+        let irap = Data([0,0,0,2,38,1])
+        let key = VideoEncoder.annexB(irap,header:4,hevc:true) { Data([UInt8(64+2*$0),1]) }
+        precondition(key?.hevc == true && key?.key == true && key?.data.count == 24)
+        precondition(VideoEncoder.annexB(irap,header:4,hevc:true) { _ in nil } == nil)
+        precondition(VideoEncoder.annexB(Data([0,1,38]),header:2,hevc:true) { _ in nil } == nil)
+        print("PASS 保持长边、自动降码率和帧率、5 ms 发送尾片、HEVC 参数集与旧端隔离")
         let decoder = MacDecoder()
         precondition(decoder.decode(Data([0,0,0,1,1]), width: 30, height: 30) == nil)
         precondition(MacStream(31, 30, 1920) == nil && MacStream(1, 61, 2560) == nil)
@@ -235,6 +262,30 @@ enum VideoTest {
             let decoded = decoder.decode(packet.data, width: w, height: h)
             precondition(decoded?.width == w && decoded?.height == h)
             stream.append(packet.data)
+        }
+        let hevc = VideoProfile(hd:true,h264:true,mac:native,hevc:true)
+        if MacDecoder.canDecodeHEVC, let enc = VideoEncoder(width:w,height:h,profile:hevc) {
+            var buffer: CVPixelBuffer?
+            precondition(CVPixelBufferCreate(nil,w,h,kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                [kCVPixelBufferIOSurfacePropertiesKey:[:]] as CFDictionary,&buffer) == noErr)
+            let pixels = buffer!
+            for i in 0..<4 {
+                CVPixelBufferLockBaseAddress(pixels,[])
+                for plane in 0...1 {
+                    memset(CVPixelBufferGetBaseAddressOfPlane(pixels,plane)!,plane == 0 ? 64 + Int32(i) : 128,
+                           CVPixelBufferGetBytesPerRowOfPlane(pixels,plane) * CVPixelBufferGetHeightOfPlane(pixels,plane))
+                }
+                CVPixelBufferUnlockBaseAddress(pixels,[])
+                guard let packet = enc.encode(pixels), packet.hevc else { fatalError("HEVC 未出帧") }
+                if i == 0 {
+                    precondition(packet.key && packet.data[4] >> 1 == 32)
+                    precondition(decoder.decodePixels(Data(packet.data.dropFirst(6)),width:w,height:h,limit:w,hevc:true) == nil)
+                }
+                precondition(decoder.decodePixels(packet.data,width:w,height:h,limit:w,hevc:true) != nil && decoder.hardware)
+            }
+            let fallback = VideoEncoder(width:w,height:h,profile:hevc,lowDelay:false)!.encode(pixels)!
+            precondition(!fallback.hevc && fallback.key && decoder.decodePixels(fallback.data,width:w,height:h,limit:w) != nil)
+            print("PASS NV12 → HEVC 硬编硬解 → 同尺寸 H.264 恢复")
         }
         // 交替提交两帧和三帧，验证尾帧无需额外提交也能完成，且参考链仍可解码。
         let queue = DispatchQueue(label: "test.video")

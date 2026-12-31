@@ -196,10 +196,23 @@ private struct StreamChooser: View {
                 Stepper("发送上限  \(stream.mbps) Mbps", value: Binding(get: { stream.mbps },
                     set: { apply(MacStream($0,stream.fps,stream.width)!) }), in: 1...maxRate)
             }
+            if link.videoOptions {
+                HStack {
+                    Toggle("优先 HEVC", isOn: Binding(get: { link.preferHEVC }, set: {
+                        link.setVideoOptions(hevc: $0, native: link.nativeFirst)
+                    })).disabled(!MacDecoder.canDecodeHEVC)
+                    if autoLimit {
+                        Toggle("保持所选分辨率", isOn: Binding(get: { link.nativeFirst }, set: {
+                            link.setVideoOptions(hevc: link.preferHEVC, native: $0)
+                        })).help("按所选长边采集，最高为来源原始尺寸。拥塞时只降低码率和帧率。")
+                    }
+                }
+                if link.failedHEVC { Text("HEVC 解码失败，本次连接改用 H.264").font(.caption) }
+            }
             if link.wideRate {
                 HStack {
-                    Text("高带宽").foregroundStyle(.secondary)
-                    ForEach([15,20,25,30],id: \.self) { rate in
+                    Text("速率").foregroundStyle(.secondary)
+                    ForEach([12,15,20,25,30],id: \.self) { rate in
                         Button("\(rate) Mbps") { apply(MacStream(rate,stream.fps,stream.width)!) }
                             .buttonStyle(.plain).font(.caption).foregroundStyle(stream.mbps == rate ? accent : .primary)
                             .padding(.horizontal,6).padding(.vertical,5).background(Color.white.opacity(0.08),in:RoundedRectangle(cornerRadius:6))
@@ -213,6 +226,8 @@ private struct StreamChooser: View {
                 }.pickerStyle(.segmented)
                 if link.displayMode == .pixel {
                     Text("按住 ⌥⌘ 拖动可在本地平移画面。").font(.caption)
+                } else if autoLimit && link.videoOptions && link.nativeFirst {
+                    Text("按所选长边采集，最高为原始尺寸。自动调节码率和帧率。").font(.caption)
                 } else if link.displayMode == .smart {
                     Text(autoLimit ? "按窗口实际像素匹配，当前长边上限 \(link.effectiveCeiling.width) px。" : "智能匹配在新版主机的自动档生效。固定档保持所选分辨率。").font(.caption)
                 }

@@ -127,6 +127,7 @@ final class ViewerLink: ObservableObject {
     private func saveQuality() {
         guard let preferenceKey = qualityKey, modern, !retrying else { return }
         var saved: [String:Any] = ["auto":automatic, "display":displayMode.rawValue,
+                                   "hevc":preferHEVC, "nativeFirst":nativeFirst,
                                    "limit":[ceiling.mbps,ceiling.fps,ceiling.width]]
         if let fixed { saved["fixed"] = [fixed.mbps,fixed.fps,fixed.width] }
         defaults.set(saved, forKey: preferenceKey + ".quality")
@@ -141,6 +142,8 @@ final class ViewerLink: ObservableObject {
                 return compatible(valid)
             }
             ceiling = stream("limit") ?? ceiling
+            preferHEVC = saved["hevc"] as? Bool ?? false
+            nativeFirst = saved["nativeFirst"] as? Bool ?? false
             if !explicitQuality {
                 fixed = stream("fixed")
                 automatic = fixed == nil || (saved["auto"] as? Bool ?? true)
@@ -230,7 +233,7 @@ final class ViewerLink: ObservableObject {
     }
     private var lastCeiling: MacStream?
     var effectiveCeiling: MacStream {
-        guard displayMode == .smart, let displayWidth else { return ceiling }
+        guard !(nativeFirst && videoOptions), displayMode == .smart, let displayWidth else { return ceiling }
         return MacStream(ceiling.mbps, ceiling.fps, min(displayWidth,ceiling.width))!
     }
     private var connection: NWConnection?
@@ -428,6 +431,8 @@ final class ViewerLink: ObservableObject {
         supportsAppSwitch = false
         supportsPointerModifiers = false
         supportsClarity = false
+        videoOptions = false
+        failedHEVC = false
         wideRate = false
         resize?.cancel()
         displayWidth = nil
@@ -473,6 +478,8 @@ final class ViewerLink: ObservableObject {
         pauseClipboard = false
         fixed = nil
         explicitQuality = false
+        preferHEVC = false
+        nativeFirst = false
         automatic = true
         ceiling = .standard
         quality = .office
@@ -489,7 +496,25 @@ final class ViewerLink: ObservableObject {
         config.compatible(clarity: supportsClarity, wide: wideRate, expanded: expandedRates)
     }
 
+    @Published private(set) var videoOptions = false
+    @Published private(set) var preferHEVC = false
+    @Published private(set) var nativeFirst = false
+    @Published private(set) var failedHEVC = false
+    private var options: UInt8 {
+        (preferHEVC && !failedHEVC && MacDecoder.canDecodeHEVC ? 1 : 0) | (nativeFirst ? 2 : 0)
+    }
+    func setVideoOptions(hevc: Bool, native: Bool) {
+        guard videoOptions else { return }
+        if preferHEVC != hevc { failedHEVC = false }
+        preferHEVC = hevc
+        nativeFirst = native
+        saveQuality()
+        if applied != nil { sendQuality() }
+    }
+
     private func sendQuality() {
+        if videoOptions { send([27,options]) }
+        else if modern && wideRate && applied == nil { send([15,80,68,57,options]) }
         if automatic && modern {
             lastCeiling = effectiveCeiling
             send(supportsClarity ? [24] + effectiveCeiling.packet.dropFirst() : [22,1])
@@ -647,15 +672,21 @@ final class ViewerLink: ObservableObject {
     private func next() {
         read(1) { [self] byte in
             switch byte.first {
-            case 1, 20:
-                let avc = byte.first == 20
+            case 32:
+                guard modern && wideRate else { close("视频协商异常。"); return }
+                videoOptions = true
+                next()
+            case 1, 20, 31:
+                let hevc = byte.first == 31
+                guard !hevc || videoOptions else { close("未协商 HEVC。"); return }
+                let avc = byte.first != 1
                 read(avc ? 9 : 4) { [self] data in
                     let header = Array(data)
                     let length = header.suffix(4).reduce(0) { ($0 << 8) | Int($1) }
                     guard (1...6*1024*1024).contains(length) else { close("画面长度异常。"); return }
                     let w = Int(header[0])*256 + Int(header[1])
                     let h = Int(header[2])*256 + Int(header[3])
-                    read(length) { [self] data in decode(data, avc, w, h) }
+                    read(length) { [self] data in decode(data, avc, w, h, hevc) }
                 }
             case 3: next()
             case 4,16:
@@ -763,7 +794,7 @@ final class ViewerLink: ObservableObject {
                         next()
                         return
                     }
-                    if data == Data([80,68,56,1]) { next(); return }
+                    if data == Data([80,68,56,1]) || data.prefix(3) == Data([80,68,57]) { next(); return }
                     let stamp = data.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
                     lastPong = now
                     latency = String(UInt32(truncatingIfNeeded: Int64(now * 1000)) &- stamp)
@@ -778,6 +809,9 @@ final class ViewerLink: ObservableObject {
                     }
                     let first = applied == nil
                     applied = cfg
+                    if first && automatic && videoOptions && nativeFirst && lastCeiling != effectiveCeiling {
+                        sendQuality()
+                    }
                     if first {
                         retrying = false
                         attempts = 0
@@ -791,14 +825,16 @@ final class ViewerLink: ObservableObject {
         }
     }
 
-    private func decode(_ data: Data, _ avc: Bool, _ w: Int, _ h: Int) {
+    private func decode(_ data: Data, _ avc: Bool, _ w: Int, _ h: Int, _ hevc: Bool) {
+        // 切换前已发出的帧仍须确认，即使已放弃该解码器。
+        if hevc && options & 1 == 0 { send([7]); next(); return }
         let decoder = self.decoder
         let limit = supportsClarity ? 3456 : 2560
         decoding.async { [weak self, weak c = connection] in
             let start = CACurrentMediaTime()
-            let image = avc ? decoder.decodePixels(data, width: w, height: h, limit: limit).map(ViewerFrame.init)
+            let image = avc ? decoder.decodePixels(data, width: w, height: h, limit: limit, hevc: hevc).map(ViewerFrame.init)
                             : MacDecoder.jpeg(data, limit: limit).map(ViewerFrame.init)
-            let label = avc ? (decoder.hardware ? "H.264 硬解" : "H.264 软解") : "JPEG"
+            let label = avc ? (hevc ? "HEVC 硬解" : decoder.hardware ? "H.264 硬解" : "H.264 软解") : "JPEG"
             DispatchQueue.main.async {
                 guard let self, let c, self.connection === c else { return }
                 if avc && self.recovery.waiting {
@@ -819,6 +855,9 @@ final class ViewerLink: ObservableObject {
                     if !self.ready { self.ready = true }
                     self.lastImage = image
                     self.frame?(image)
+                } else if hevc {
+                    self.failedHEVC = true
+                    self.sendQuality()
                 } else if avc {
                     if self.recovery.failed(at: self.now) { self.requestCodec(false) }
                 } else { self.close("画面解码失败。"); return }
